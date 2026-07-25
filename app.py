@@ -51,13 +51,53 @@ def load_analysis(pair: str, display_timeframe: str):
     return base_df, stance
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def compute_ranking():
+    """全通貨ペアを日足基準で評価し、シグナルの強い順にランク付けする。
+
+    合計スコアの絶対値が大きいほどシグナルが強いとみなす（買い/売り判定の
+    閾値が±3のため、様子見は自然と下位になる）。同点はリスクリワード比
+    （様子見で取引プランがない場合は最下位扱い）でタイブレークする。
+    """
+    rows = []
+    for pair in PAIR_TICKERS:
+        try:
+            _, stance = load_analysis(pair, "日足")
+        except Exception:
+            continue
+        rr = stance.trade_plan.risk_reward_ratio if stance.trade_plan else -1
+        rows.append({"pair": pair, "stance": stance.stance, "score": stance.score, "rr": rr})
+
+    rows.sort(key=lambda r: (-abs(r["score"]), -r["rr"]))
+    return rows
+
+
+def _select_pair(pair: str):
+    st.session_state.selected_pair = pair
+
+
 def main():
     st.title("💹 FX売買方針提案")
     st.caption("テクニカル指標・マルチタイムフレーム・サポレジ分析によるルールベースの参考情報ツールです。")
 
+    if "selected_pair" not in st.session_state:
+        st.session_state.selected_pair = next(iter(PAIR_TICKERS))
+
+    with st.expander("📈 通貨ペア おすすめ順（日足基準）", expanded=True):
+        with st.spinner("全通貨ペアを評価中..."):
+            ranking = compute_ranking()
+        for rank, row in enumerate(ranking, start=1):
+            col1, col2, col3, col4 = st.columns([1, 3, 2, 2])
+            col1.markdown(f"**{rank}**")
+            col2.markdown(f"{STANCE_BADGE[row['stance']]} **{row['pair']}** {row['stance']}（{row['score']:+d}）")
+            col3.markdown(f"RR 1:{row['rr']:.2f}" if row["rr"] >= 0 else "—")
+            col4.button(
+                "選択", key=f"select_{row['pair']}", on_click=_select_pair, args=(row["pair"],)
+            )
+
     with st.sidebar:
         st.header("設定")
-        pair = st.selectbox("通貨ペア", list(PAIR_TICKERS.keys()))
+        pair = st.selectbox("通貨ペア", list(PAIR_TICKERS.keys()), key="selected_pair")
         timeframe = st.selectbox("足種", list(INTERVAL_PERIOD_MAP.keys()))
         if st.button("🔄 再取得"):
             st.cache_data.clear()
