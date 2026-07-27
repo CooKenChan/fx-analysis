@@ -5,6 +5,7 @@
 通貨ペアのおすすめ順ランキングは別画面（pages/1_おすすめ順ランキング.py）。
 """
 
+import pandas as pd
 import streamlit as st
 
 from src.analysis_service import load_analysis
@@ -14,6 +15,24 @@ from src.data_fetcher import INTERVAL_PERIOD_MAP, PAIR_TICKERS, price_decimals
 st.set_page_config(page_title="FX売買方針提案", layout="wide")
 
 STANCE_BADGE = {"買い": "🟢", "売り": "🔴", "様子見": "🟡"}
+
+# チャート表示期間の選択肢（足種ごと）。値は「直近何日分を表示するか」、
+# Noneは全期間。ジェスチャー操作（ピンチ/スクロール/レンジスライダー）は
+# PC・スマホ双方で操作しづらいという指摘を受け、明示的なボタンで
+# 表示範囲を絞り込む方式に統一した。
+PERIOD_OPTIONS = {
+    "日足": {"1ヶ月": 30, "3ヶ月": 90, "6ヶ月": 180, "全期間": None},
+    "1時間足": {"3日": 3, "1週間": 7, "2週間": 14, "全期間": None},
+}
+DEFAULT_PERIOD = {"日足": "3ヶ月", "1時間足": "1週間"}
+
+
+def _filter_by_period(df: pd.DataFrame, timeframe: str, period: str) -> pd.DataFrame:
+    days = PERIOD_OPTIONS[timeframe][period]
+    if days is None:
+        return df
+    cutoff = df.index[-1] - pd.Timedelta(days=days)
+    return df[df.index >= cutoff]
 
 
 def main():
@@ -40,10 +59,21 @@ def main():
         return
 
     st.subheader(pair)
+
+    period_choices = list(PERIOD_OPTIONS[timeframe].keys())
+    period = st.segmented_control(
+        "表示期間",
+        period_choices,
+        default=DEFAULT_PERIOD[timeframe],
+        key=f"period_{timeframe}",
+    )
+    if not period:
+        period = DEFAULT_PERIOD[timeframe]
+    display_df = _filter_by_period(df, timeframe, period)
+
     st.plotly_chart(
-        build_chart(df, stance.trade_plan, pair_label=pair),
+        build_chart(display_df, stance.trade_plan, pair_label=pair),
         use_container_width=True,
-        config={"scrollZoom": True},
     )
 
     st.subheader("📊 売買方針")

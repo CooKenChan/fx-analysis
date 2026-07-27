@@ -5,6 +5,35 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 
+def _detect_gaps(index: pd.DatetimeIndex) -> list:
+    """データ上の実際の欠損区間（土日等の休場）を検出する。
+
+    為替市場の休場（金曜夜〜日曜夜の週末等）はカレンダー上の曜日境界と
+    ずれるため、固定の曜日パターンでは正確に詰められない（例:
+    1時間足の週末休場は金曜20時UTC〜日曜23時UTCで、土曜0時からではない）。
+    実データの間隔を調べ、通常間隔より大きく空いている箇所をそのまま
+    rangebreaksの対象にすることで、足種によらず実際の欠損だけを詰める。
+
+    Args:
+        index: DataFrameの日時インデックス（昇順）
+
+    Returns:
+        plotly rangebreaks用の{"bounds": [開始, 終了]}のリスト
+    """
+    if len(index) < 3:
+        return []
+
+    diffs = index.to_series().diff().dropna()
+    typical = diffs.mode().iloc[0]
+
+    gaps = []
+    for i in range(1, len(index)):
+        gap = index[i] - index[i - 1]
+        if gap > typical * 1.5:
+            gaps.append({"bounds": [index[i - 1], index[i]]})
+    return gaps
+
+
 def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") -> go.Figure:
     """OHLC＋指標データからローソク足チャート（価格/RSI/MACDの3段）を構築する。
 
@@ -121,14 +150,20 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
     )
 
     fig.update_layout(
-        height=850,
+        height=800,
         dragmode="pan",
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
         margin=dict(t=60, b=20, l=40, r=20),
     )
-    # 価格チャート自体の自動レンジスライダーは無効化し、
-    # 3段共有のMACDチャート（一番下）にのみレンジスライダーを表示する
+    # 表示期間はapp.py側のボタンでデータ自体を絞り込む方式に統一したため、
+    # ジェスチャー操作に頼るレンジスライダーは持たない（価格チャートの
+    # 自動レンジスライダーのみ明示的に無効化する）
     fig.update_xaxes(rangeslider_visible=False, row=1, col=1)
-    fig.update_xaxes(rangeslider_visible=True, rangeslider_thickness=0.08, row=3, col=1)
+
+    # 為替市場の休場期間は実データが存在せず空白になるため、
+    # 実データから検出した欠損区間を3段共有のx軸すべてから除外し詰めて表示する
+    gaps = _detect_gaps(df.index)
+    if gaps:
+        fig.update_xaxes(rangebreaks=gaps)
 
     return fig

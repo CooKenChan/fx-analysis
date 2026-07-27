@@ -29,8 +29,15 @@ def find_swing_points(df: pd.DataFrame, window: int = 5) -> pd.DataFrame:
 def cluster_levels(prices: list, tolerance_pct: float = 0.0015) -> list:
     """近接する価格をひとつのレベルにまとめる。
 
-    価格を昇順に並べ、直前のクラスタ平均からtolerance_pct以内であれば
-    同じクラスタとしてマージする。
+    価格を昇順に並べ、各クラスタの最小値（＝クラスタ内で最初に確定した価格）
+    からtolerance_pct以内であれば同じクラスタとしてマージする。
+
+    クラスタの「現在の平均値」を基準に判定すると、平均が1点追加されるたびに
+    動くため、隣接する点同士は許容誤差内でも、クラスタ全体の値幅が
+    tolerance_pctを大きく超えてしまう「連鎖的なドリフト」が発生する
+    （実データで最大2倍超のドリフトを確認済み）。クラスタの最小値という
+    固定点を基準にすることで、クラスタ全体の値幅を確実にtolerance_pct以内に
+    収める。
 
     Args:
         prices: スイングハイ/ローの価格リスト
@@ -47,8 +54,8 @@ def cluster_levels(prices: list, tolerance_pct: float = 0.0015) -> list:
     current = [prices_sorted[0]]
 
     for price in prices_sorted[1:]:
-        center = sum(current) / len(current)
-        if abs(price - center) / center <= tolerance_pct:
+        cluster_min = current[0]
+        if (price - cluster_min) / cluster_min <= tolerance_pct:
             current.append(price)
         else:
             clusters.append(current)
