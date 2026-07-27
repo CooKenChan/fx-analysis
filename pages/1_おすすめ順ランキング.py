@@ -10,8 +10,11 @@
 """
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import streamlit as st
+
+JST = ZoneInfo("Asia/Tokyo")
 
 from src.analysis_service import STANCE_BADGE, compute_ranking
 from src.data_fetcher import PAIR_TICKERS
@@ -39,7 +42,7 @@ def _render_ranking():
     with st.spinner("全通貨ペアを評価中..."):
         ranking = compute_ranking()
 
-    st.caption(f"最終更新: {datetime.now().strftime('%H:%M:%S')}")
+    st.caption(f"最終更新: {datetime.now(JST).strftime('%H:%M:%S')}")
 
     for rank, row in enumerate(ranking, start=1):
         with st.container(border=True):
