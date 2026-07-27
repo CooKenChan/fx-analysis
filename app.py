@@ -74,6 +74,7 @@ def main():
     st.plotly_chart(
         build_chart(display_df, stance.trade_plan, pair_label=pair),
         use_container_width=True,
+        config={"modeBarButtonsToRemove": ["zoom2d", "pan2d", "select2d", "lasso2d"]},
     )
 
     st.subheader("📊 売買方針")

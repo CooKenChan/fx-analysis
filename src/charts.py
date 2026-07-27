@@ -156,7 +156,7 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
 
     fig.update_layout(
         height=800,
-        dragmode="pan",
+        dragmode=False,
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
         margin=dict(t=60, b=20, l=40, r=20),
     )
