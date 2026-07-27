@@ -40,7 +40,11 @@ def main():
         return
 
     st.subheader(pair)
-    st.plotly_chart(build_chart(df, stance.trade_plan, pair_label=pair), use_container_width=True)
+    st.plotly_chart(
+        build_chart(df, stance.trade_plan, pair_label=pair),
+        use_container_width=True,
+        config={"scrollZoom": True},
+    )
 
     st.subheader("📊 売買方針")
     badge = STANCE_BADGE[stance.stance]

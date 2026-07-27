@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from src.candlestick import detect_pattern
 from src.support_resistance import nearest_levels
 
 BUY = "買い"
@@ -147,11 +148,14 @@ def decide_stance(
     # トレンド（SMA20 vs SMA50）
     if latest["sma20"] > latest["sma50"]:
         score += 2
+        local_trend = "上昇"
         reasons.append("SMA20がSMA50を上回っており上昇トレンドを示唆（+2）")
     elif latest["sma20"] < latest["sma50"]:
         score -= 2
+        local_trend = "下降"
         reasons.append("SMA20がSMA50を下回っており下降トレンドを示唆（-2）")
     else:
+        local_trend = "横ばい"
         reasons.append("SMA20とSMA50がほぼ同水準で明確なトレンドなし（0）")
 
     # MACD
@@ -177,6 +181,14 @@ def decide_stance(
         cautions.append(f"RSIが{RSI_OVERBOUGHT}以上で過熱感があり、短期的な反落に注意してください。")
     elif rsi <= RSI_OVERSOLD:
         cautions.append(f"RSIが{RSI_OVERSOLD}以下で売られすぎており、反発の可能性にも留意してください。")
+
+    # ローソク足パターン
+    pattern = detect_pattern(base_df, local_trend)
+    if pattern["reason"]:
+        score += pattern["score"]
+        reasons.append(pattern["reason"])
+    if pattern["caution"]:
+        cautions.append(pattern["caution"])
 
     # MTF
     mtf_score = mtf["mtf_score"]

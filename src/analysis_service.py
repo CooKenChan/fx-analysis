@@ -56,15 +56,26 @@ def compute_ranking():
     合計スコアの絶対値が大きいほどシグナルが強いとみなす（買い/売り判定の
     閾値が±3のため、様子見は自然と下位になる）。同点はリスクリワード比
     （様子見で取引プランがない場合は最下位扱い）でタイブレークする。
+    並び順の基準はあくまで日足だが、参考情報として1時間足の判定も併記する。
     """
     rows = []
     for pair in PAIR_TICKERS:
         try:
             _, stance = load_analysis(pair, "日足")
+            _, hourly_stance = load_analysis(pair, "1時間足")
         except Exception:
             continue
         rr = stance.trade_plan.risk_reward_ratio if stance.trade_plan else -1
-        rows.append({"pair": pair, "stance": stance.stance, "score": stance.score, "rr": rr})
+        rows.append(
+            {
+                "pair": pair,
+                "stance": stance.stance,
+                "score": stance.score,
+                "rr": rr,
+                "hourly_stance": hourly_stance.stance,
+                "hourly_score": hourly_stance.score,
+            }
+        )
 
     rows.sort(key=lambda r: (-abs(r["score"]), -r["rr"]))
     return rows

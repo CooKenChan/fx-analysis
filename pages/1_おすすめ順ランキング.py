@@ -31,7 +31,11 @@ for rank, row in enumerate(ranking, start=1):
     with st.container(border=True):
         st.markdown(f"**{rank}. {STANCE_BADGE[row['stance']]} {row['pair']}**")
         rr_text = f"RR 1:{row['rr']:.2f}" if row["rr"] >= 0 else "RR —"
-        st.markdown(f"{row['stance']}（スコア {row['score']:+d}） ｜ {rr_text}")
+        st.markdown(f"日足: {row['stance']}（スコア {row['score']:+d}） ｜ {rr_text}")
+        st.caption(
+            f"{STANCE_BADGE[row['hourly_stance']]} 1時間足: {row['hourly_stance']}"
+            f"（スコア {row['hourly_score']:+d}）"
+        )
         if st.button("このペアを見る", key=f"select_{row['pair']}", use_container_width=True):
             st.session_state.selected_pair = row["pair"]
             st.switch_page("app.py")
