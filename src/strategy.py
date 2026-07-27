@@ -182,6 +182,17 @@ def decide_stance(
     elif rsi <= RSI_OVERSOLD:
         cautions.append(f"RSIが{RSI_OVERSOLD}以下で売られすぎており、反発の可能性にも留意してください。")
 
+    # ボリンジャーバンド（終値がバンドの外に出ている＝行き過ぎとみなし、
+    # RSIと同様に平均回帰的な反発/反落期待としてスコア化する）
+    if current_price < latest["bb_low"]:
+        score += 1
+        reasons.append("終値がボリンジャーバンド下限を下回っており売られ過ぎで反発期待（+1）")
+    elif current_price > latest["bb_high"]:
+        score -= 1
+        reasons.append("終値がボリンジャーバンド上限を上回っており買われ過ぎで反落警戒（-1）")
+    else:
+        reasons.append("終値はボリンジャーバンド内で推移（0）")
+
     # ローソク足パターン
     pattern = detect_pattern(base_df, local_trend)
     if pattern["reason"]:
