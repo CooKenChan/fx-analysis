@@ -121,10 +121,14 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
     )
 
     fig.update_layout(
-        height=800,
-        xaxis_rangeslider_visible=False,
+        height=850,
+        dragmode="pan",
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
         margin=dict(t=60, b=20, l=40, r=20),
     )
+    # 価格チャート自体の自動レンジスライダーは無効化し、
+    # 3段共有のMACDチャート（一番下）にのみレンジスライダーを表示する
+    fig.update_xaxes(rangeslider_visible=False, row=1, col=1)
+    fig.update_xaxes(rangeslider_visible=True, rangeslider_thickness=0.08, row=3, col=1)
 
     return fig
