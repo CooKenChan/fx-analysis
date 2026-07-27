@@ -26,11 +26,16 @@ def _detect_gaps(index: pd.DatetimeIndex) -> list:
     diffs = index.to_series().diff().dropna()
     typical = diffs.mode().iloc[0]
 
+    # boundsはpandas Timestampのまま渡すとplotlyのバージョンによって
+    # シリアライズされずrangebreakが無視されることがあるため、
+    # 明示的にISO風の文字列に変換して渡す（tz情報は落とし時刻のみ使う）
     gaps = []
     for i in range(1, len(index)):
         gap = index[i] - index[i - 1]
         if gap > typical * 1.5:
-            gaps.append({"bounds": [index[i - 1], index[i]]})
+            start = index[i - 1].strftime("%Y-%m-%d %H:%M:%S")
+            end = index[i].strftime("%Y-%m-%d %H:%M:%S")
+            gaps.append({"bounds": [start, end]})
     return gaps
 
 
