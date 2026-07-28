@@ -168,6 +168,7 @@ def decide_stance(
     # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
     adx = latest["adx14"]
     if adx < ADX_WEAK_TREND:
+        reasons.append(f"ADX({adx:.1f})は{ADX_WEAK_TREND}未満でトレンドが弱い（0）")
         cautions.append(
             f"ADX({adx:.1f})が{ADX_WEAK_TREND}未満でトレンドが弱く、レンジ相場の可能性があるため"
             "方向系シグナルの精度に注意してください。"
@@ -179,6 +180,12 @@ def decide_stance(
         elif local_trend == "下降":
             score -= 1
             reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-1）")
+        else:
+            reasons.append(
+                f"ADX({adx:.1f})は{ADX_STRONG_TREND}以上ですが明確なトレンド方向がないため評価見送り（0）"
+            )
+    else:
+        reasons.append(f"ADX({adx:.1f})は中間圏でトレンドの強弱を判定せず（0）")
 
     # MACD
     if latest["macd_diff"] > 0:
