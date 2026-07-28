@@ -70,8 +70,17 @@ fig.add_trace(
         name="累積損益(%)",
     )
 )
-fig.update_layout(height=400, margin=dict(t=20, b=20, l=40, r=20), yaxis_title="累積損益(%)")
-st.plotly_chart(fig, use_container_width=True)
+fig.update_layout(
+    height=400,
+    dragmode=False,
+    margin=dict(t=20, b=20, l=40, r=20),
+    yaxis_title="累積損益(%)",
+)
+st.plotly_chart(
+    fig,
+    use_container_width=True,
+    config={"modeBarButtonsToRemove": ["zoom2d", "pan2d", "select2d", "lasso2d"]},
+)
 
 st.subheader("📋 トレード一覧")
 rows = [
