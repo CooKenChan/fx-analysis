@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from src.candlestick import detect_pattern
+from src.granville import detect_granville_signal
 from src.support_resistance import nearest_levels
 
 BUY = "買い"
@@ -200,6 +201,14 @@ def decide_stance(
         reasons.append(pattern["reason"])
     if pattern["caution"]:
         cautions.append(pattern["caution"])
+
+    # グランビルの法則（SMA20と価格の位置関係・傾き）
+    granville = detect_granville_signal(base_df)
+    if granville["reason"]:
+        score += granville["score"]
+        reasons.append(granville["reason"])
+    if granville["caution"]:
+        cautions.append(granville["caution"])
 
     # MTF
     mtf_score = mtf["mtf_score"]
