@@ -17,6 +17,11 @@ RSI_NEUTRAL_HIGH = 55
 RSI_OVERBOUGHT = 70
 RSI_OVERSOLD = 30
 
+# ADX: トレンドの「強さ」を測る指標（方向は示さない）。
+# 20未満は方向系シグナルの信頼性が下がるレンジ相場、25以上は強いトレンドとみなす。
+ADX_WEAK_TREND = 20
+ADX_STRONG_TREND = 25
+
 BUY_THRESHOLD = 3
 SELL_THRESHOLD = -3
 
@@ -158,6 +163,22 @@ def decide_stance(
     else:
         local_trend = "横ばい"
         reasons.append("SMA20とSMA50がほぼ同水準で明確なトレンドなし（0）")
+
+    # ADX（トレンドの強さ）。方向は判定せず、既存のトレンド方向を補強/減信するのみ。
+    # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
+    adx = latest["adx14"]
+    if adx < ADX_WEAK_TREND:
+        cautions.append(
+            f"ADX({adx:.1f})が{ADX_WEAK_TREND}未満でトレンドが弱く、レンジ相場の可能性があるため"
+            "方向系シグナルの精度に注意してください。"
+        )
+    elif adx >= ADX_STRONG_TREND:
+        if local_trend == "上昇":
+            score += 1
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で上昇トレンドの強さを確認（+1）")
+        elif local_trend == "下降":
+            score -= 1
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-1）")
 
     # MACD
     if latest["macd_diff"] > 0:
