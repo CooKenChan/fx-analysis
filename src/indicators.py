@@ -2,7 +2,7 @@
 
 import pandas as pd
 from ta.momentum import RSIIndicator
-from ta.trend import MACD, SMAIndicator
+from ta.trend import ADXIndicator, MACD, SMAIndicator
 from ta.volatility import AverageTrueRange, BollingerBands
 
 
@@ -13,7 +13,7 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
         df: open/high/low/close/volume列を持つDataFrame
 
     Returns:
-        sma20/sma50/rsi14/macd/macd_signal/macd_diff/bb_high/bb_mid/bb_low/atr14
+        sma20/sma50/rsi14/macd/macd_signal/macd_diff/bb_high/bb_mid/bb_low/atr14/adx14
         列を追加したDataFrame
     """
     result = df.copy()
@@ -37,5 +37,8 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     atr = AverageTrueRange(result["high"], result["low"], close, window=14)
     result["atr14"] = atr.average_true_range()
+
+    adx = ADXIndicator(result["high"], result["low"], close, window=14)
+    result["adx14"] = adx.adx()
 
     return result
