@@ -18,7 +18,7 @@ STANCE_BADGE = {"買い": "🟢", "売り": "🔴", "様子見": "🟡"}
 # 足種ごとのサポレジ検出パラメータ（データの粒度に応じて調整）
 SR_PARAMS = {
     "日足": {"window": 5, "tolerance_pct": 0.0015, "min_touches": 2},
-    "1時間足": {"window": 3, "tolerance_pct": 0.0007, "min_touches": 2},
+    "1時間足": {"window": 5, "tolerance_pct": 0.0007, "min_touches": 3},
 }
 
 
