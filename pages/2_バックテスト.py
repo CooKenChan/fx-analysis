@@ -27,7 +27,7 @@ pair = st.selectbox(
 )
 col1, col2 = st.columns(2)
 warmup = col1.number_input("ウォームアップ日数", min_value=30, max_value=200, value=60, step=10)
-max_holding_days = col2.number_input("最大保有日数", min_value=5, max_value=60, value=20, step=5)
+max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=1, step=1)
 
 decimals = price_decimals(pair)
 

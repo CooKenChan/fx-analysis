@@ -79,3 +79,40 @@ def compute_ranking():
 
     rows.sort(key=lambda r: (-abs(r["score"]), -r["rr"]))
     return rows
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def compute_return_ranking(warmup: int, max_holding_days: int) -> list:
+    """全通貨ペアを日足でバックテストし、累計リターンの高い順にランク付けする。
+
+    Args:
+        warmup: run_backtest()に渡すウォームアップ日数
+        max_holding_days: run_backtest()に渡す最大保有日数
+
+    Returns:
+        {"pair", "total_trades", "win_rate", "profit_factor", "total_return_pct"} のリスト
+        （累計リターン降順。シグナルが0件のペアは0%として自然な順位に含まれる）
+    """
+    from src.backtest import run_backtest  # モジュールトップレベルだとsrc.backtestとの循環importになるため関数内import
+
+    rows = []
+    for pair in PAIR_TICKERS:
+        try:
+            df = load_data(pair, "日足")
+            result = run_backtest(
+                df, decimals=price_decimals(pair), warmup=warmup, max_holding_days=max_holding_days
+            )
+        except Exception:
+            continue
+        rows.append(
+            {
+                "pair": pair,
+                "total_trades": result.total_trades,
+                "win_rate": result.win_rate,
+                "profit_factor": result.profit_factor,
+                "total_return_pct": result.total_return_pct,
+            }
+        )
+
+    rows.sort(key=lambda r: -r["total_return_pct"])
+    return rows
