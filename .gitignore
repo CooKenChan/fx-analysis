@@ -5,3 +5,6 @@ __pycache__/
 venv/
 .DS_Store
 .claude/
+
+# 個人のトレード履歴等、機密性のあるデータを置く作業用フォルダ（コミットしない）
+scratchpad_data/

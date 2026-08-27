@@ -45,7 +45,7 @@ def main():
     with st.sidebar:
         st.header("設定")
         pair = st.selectbox("通貨ペア", list(PAIR_TICKERS.keys()), key="selected_pair")
-        timeframe = st.selectbox("足種", list(INTERVAL_PERIOD_MAP.keys()))
+        timeframe = st.selectbox("足種", list(INTERVAL_PERIOD_MAP.keys()), key="selected_timeframe")
         if st.button("🔄 再取得"):
             st.cache_data.clear()
 
