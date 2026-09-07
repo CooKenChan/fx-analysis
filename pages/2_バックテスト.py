@@ -25,23 +25,30 @@ pair = st.selectbox(
     list(PAIR_TICKERS.keys()),
     key="selected_pair",
 )
-col1, col2 = st.columns(2)
+col1, col2, col3 = st.columns(3)
 warmup = col1.number_input("ウォームアップ日数", min_value=30, max_value=200, value=60, step=10)
-max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=1, step=1)
+max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=20, step=1)
+entry_expiry_days = col3.number_input("指値の有効期限（日）", min_value=1, max_value=30, value=10, step=1)
 
 decimals = price_decimals(pair)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _run(pair: str, warmup: int, max_holding_days: int):
+def _run(pair: str, warmup: int, max_holding_days: int, entry_expiry_days: int):
     df = load_data(pair, "日足")
     decimals = price_decimals(pair)
-    return run_backtest(df, decimals=decimals, warmup=warmup, max_holding_days=max_holding_days)
+    return run_backtest(
+        df,
+        decimals=decimals,
+        warmup=warmup,
+        max_holding_days=max_holding_days,
+        entry_expiry_days=entry_expiry_days,
+    )
 
 
 try:
     with st.spinner("バックテストを実行中..."):
-        result = _run(pair, warmup, max_holding_days)
+        result = _run(pair, warmup, max_holding_days, entry_expiry_days)
 except Exception as e:
     st.error(f"バックテストの実行に失敗しました: {e}")
     st.stop()
@@ -103,7 +110,9 @@ st.divider()
 st.markdown("**このバックテストの前提・簡略化**")
 st.caption(
     "- MTF判定は1時間足データの取得期間が短いため、日足トレンドを3時間足すべての代用値として近似しています（実運用のMTF判定とは異なります）\n"
-    "- 新規指値はシグナル発生日に即座に約定したものとして扱っています（実際に約定するかは検証していません）\n"
+    "- 新規指値は、シグナル発生後に実際に価格がその水準へ到達した日に約定したものとして扱います"
+    "（指値の有効期限を超えても到達しなければ、その注文は不成立として扱います）。"
+    "損切り・利確はシグナル発生時点の水準のまま固定します（実際のIFD-OCO注文と同様、約定を待つ間に条件を再計算することはありません）\n"
     "- 同日に利確・損切り双方に到達した場合は、保守的に損切りが先に約定したものとみなしています\n"
     "- 最大保有日数を超えても未決済の場合は、その時点の終値で強制決済しています\n"
     "- スプレッド・手数料・スリッページ・複利計算は考慮していません\n"

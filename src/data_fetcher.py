@@ -20,7 +20,7 @@ PAIR_TICKERS = {
 
 INTERVAL_PERIOD_MAP = {
     "1時間足": {"interval": "1h", "period": "1mo"},
-    "日足": {"interval": "1d", "period": "1y"},
+    "日足": {"interval": "1d", "period": "5y"},
 }
 
 

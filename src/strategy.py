@@ -1,11 +1,18 @@
-"""テクニカル分析・MTF分析・サポレジ分析を統合したルールベース売買方針判定。"""
+"""テクニカル分析・サポレジ分析を統合したルールベース売買方針判定。
+
+実データ検証（過去5年・全10通貨ペアの日足）により、各判定要素と実際の
+将来リターンとの相関を確認したところ、トレンド追随型の要素（トレンド・MTF・
+ADX・RSI・MACD）が軒並み逆相関、逆張り型の要素（ボリンジャーバンド・
+ローソク足パターン）は正しい方向に機能していることが判明した。この発見に
+基づき、トレンド・RSIの符号を反転し、ADX・MACD・グランビルの法則・MTF・
+サポレジ近接をスコアから除外している（詳細はREQUIREMENTS.md参照）。
+"""
 
 from dataclasses import dataclass, field
 
 import pandas as pd
 
 from src.candlestick import detect_pattern
-from src.granville import detect_granville_signal
 from src.support_resistance import nearest_levels
 
 BUY = "買い"
@@ -17,16 +24,8 @@ RSI_NEUTRAL_HIGH = 55
 RSI_OVERBOUGHT = 70
 RSI_OVERSOLD = 30
 
-# ADX: トレンドの「強さ」を測る指標（方向は示さない）。
-# 20未満は方向系シグナルの信頼性が下がるレンジ相場、25以上は強いトレンドとみなす。
-ADX_WEAK_TREND = 20
-ADX_STRONG_TREND = 25
-
-BUY_THRESHOLD = 3
-SELL_THRESHOLD = -3
-
-# サポート/レジスタンスへの「近接」とみなす価格乖離の許容範囲
-SR_PROXIMITY_PCT = 0.003
+BUY_THRESHOLD = 2
+SELL_THRESHOLD = -2
 
 # 取引プラン計算用のATR倍率・バッファ
 ENTRY_ATR_MULTIPLIER = 0.5  # 新規指値: 現在値からの押し目/戻り幅
@@ -151,58 +150,30 @@ def decide_stance(
     cautions = []
     score = 0
 
-    # トレンド（SMA20 vs SMA50）
+    # トレンド（SMA20 vs SMA50）※符号反転（逆張り解釈）
+    # 実データ検証で、SMA20>SMA50（見かけ上の上昇トレンド）の後は反落しやすく、
+    # SMA20<SMA50（見かけ上の下降トレンド）の後は反発しやすい、という平均回帰的な
+    # 傾向が確認されたため、素直なトレンド追随ではなく逆張りとしてスコア化する。
     if latest["sma20"] > latest["sma50"]:
-        score += 2
-        local_trend = "上昇"
-        reasons.append("SMA20がSMA50を上回っており上昇トレンドを示唆（+2）")
-    elif latest["sma20"] < latest["sma50"]:
         score -= 2
+        local_trend = "上昇"
+        reasons.append("SMA20がSMA50を上回っているが、実データでは反落しやすい傾向があり売り方向（-2）")
+    elif latest["sma20"] < latest["sma50"]:
+        score += 2
         local_trend = "下降"
-        reasons.append("SMA20がSMA50を下回っており下降トレンドを示唆（-2）")
+        reasons.append("SMA20がSMA50を下回っているが、実データでは反発しやすい傾向があり買い方向（+2）")
     else:
         local_trend = "横ばい"
         reasons.append("SMA20とSMA50がほぼ同水準で明確なトレンドなし（0）")
 
-    # ADX（トレンドの強さ）。方向は判定せず、既存のトレンド方向を補強/減信するのみ。
-    # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
-    adx = latest["adx14"]
-    if adx < ADX_WEAK_TREND:
-        reasons.append(f"ADX({adx:.1f})は{ADX_WEAK_TREND}未満でトレンドが弱い（0）")
-        cautions.append(
-            f"ADX({adx:.1f})が{ADX_WEAK_TREND}未満でトレンドが弱く、レンジ相場の可能性があるため"
-            "方向系シグナルの精度に注意してください。"
-        )
-    elif adx >= ADX_STRONG_TREND:
-        if local_trend == "上昇":
-            score += 1
-            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で上昇トレンドの強さを確認（+1）")
-        elif local_trend == "下降":
-            score -= 1
-            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-1）")
-        else:
-            reasons.append(
-                f"ADX({adx:.1f})は{ADX_STRONG_TREND}以上ですが明確なトレンド方向がないため評価見送り（0）"
-            )
-    else:
-        reasons.append(f"ADX({adx:.1f})は中間圏でトレンドの強弱を判定せず（0）")
-
-    # MACD
-    if latest["macd_diff"] > 0:
-        score += 1
-        reasons.append("MACDがシグナルを上回っており上向きの勢い（+1）")
-    elif latest["macd_diff"] < 0:
-        score -= 1
-        reasons.append("MACDがシグナルを下回っており下向きの勢い（-1）")
-
-    # RSI（中立帯: 45〜55）
+    # RSI（中立帯: 45〜55）※符号反転（逆張り解釈）
     rsi = latest["rsi14"]
     if rsi >= RSI_NEUTRAL_HIGH:
-        score += 1
-        reasons.append(f"RSI({rsi:.1f})が55以上で買い優勢（+1）")
-    elif rsi <= RSI_NEUTRAL_LOW:
         score -= 1
-        reasons.append(f"RSI({rsi:.1f})が45以下で売り優勢（-1）")
+        reasons.append(f"RSI({rsi:.1f})が55以上だが、実データでは反落しやすく売り方向（-1）")
+    elif rsi <= RSI_NEUTRAL_LOW:
+        score += 1
+        reasons.append(f"RSI({rsi:.1f})が45以下だが、実データでは反発しやすく買い方向（+1）")
     else:
         reasons.append(f"RSI({rsi:.1f})は中立圏（0）")
 
@@ -212,7 +183,7 @@ def decide_stance(
         cautions.append(f"RSIが{RSI_OVERSOLD}以下で売られすぎており、反発の可能性にも留意してください。")
 
     # ボリンジャーバンド（終値がバンドの外に出ている＝行き過ぎとみなし、
-    # RSIと同様に平均回帰的な反発/反落期待としてスコア化する）
+    # 平均回帰的な反発/反落期待としてスコア化する）
     if current_price < latest["bb_low"]:
         score += 1
         reasons.append("終値がボリンジャーバンド下限を下回っており売られ過ぎで反発期待（+1）")
@@ -230,33 +201,8 @@ def decide_stance(
     if pattern["caution"]:
         cautions.append(pattern["caution"])
 
-    # グランビルの法則（SMA20と価格の位置関係・傾き）
-    granville = detect_granville_signal(base_df)
-    if granville["reason"]:
-        score += granville["score"]
-        reasons.append(granville["reason"])
-    if granville["caution"]:
-        cautions.append(granville["caution"])
-
-    # MTF
-    mtf_score = mtf["mtf_score"]
-    score += mtf_score
-    reasons.append(f"MTF判定: {mtf['summary']}（{mtf_score:+d}）")
-
-    # サポート/レジスタンス近接
+    # サポート/レジスタンス（判定スコアには使わないが、取引プラン算出のために計算する）
     sr = nearest_levels(levels, current_price)
-    support, resistance = sr["support"], sr["resistance"]
-
-    if support and (current_price - support["price"]) / current_price <= SR_PROXIMITY_PCT:
-        score += 1
-        reasons.append(
-            f"直近サポート({support['price']:.{decimals}f}、タッチ{support['touches']}回)付近で反発期待（+1）"
-        )
-    if resistance and (resistance["price"] - current_price) / current_price <= SR_PROXIMITY_PCT:
-        score -= 1
-        reasons.append(
-            f"直近レジスタンス({resistance['price']:.{decimals}f}、タッチ{resistance['touches']}回)付近で上値の重さ（-1）"
-        )
 
     # 判定
     if score >= BUY_THRESHOLD:
@@ -265,18 +211,6 @@ def decide_stance(
         stance = SELL
     else:
         stance = HOLD
-
-    # セーフティルール: 総合判定とMTFの方向が逆行していれば様子見に格下げ
-    if stance == BUY and mtf_score < 0:
-        stance = HOLD
-        cautions.append(
-            "総合スコアは買い方向でしたが、マルチタイムフレームの大勢が下降のため様子見に格下げしました。"
-        )
-    elif stance == SELL and mtf_score > 0:
-        stance = HOLD
-        cautions.append(
-            "総合スコアは売り方向でしたが、マルチタイムフレームの大勢が上昇のため様子見に格下げしました。"
-        )
 
     trade_plan = build_trade_plan(stance, current_price, latest["atr14"], sr, decimals)
     if trade_plan and trade_plan.risk_reward_ratio < MIN_RECOMMENDED_RR:
