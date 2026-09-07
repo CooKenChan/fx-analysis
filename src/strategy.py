@@ -32,7 +32,18 @@ ENTRY_ATR_MULTIPLIER = 0.5  # 新規指値: 現在値からの押し目/戻り�
 STOP_ATR_MULTIPLIER = 1.5  # サポレジがない場合の損切り幅
 TARGET_ATR_MULTIPLIER = 2.5  # サポレジがない場合の利確幅
 SR_STOP_BUFFER_PCT = 0.001  # サポレジのすぐ外側に損切りを置くための余白
-MIN_RECOMMENDED_RR = 1.5  # これを下回るリスクリワード比は注意喚起
+
+# サポート/レジスタンスがエントリーからこの倍率(ATR基準)より遠い場合は、
+# 「近傍にある」とはみなさずATRベースの距離にフォールバックする。
+# 実データ検証で、取得期間の短い足種（1時間足等）ではサポレジ候補が
+# 極端に遠い水準しか見つからないケースがあり（例: ATRの15倍以上）、
+# 現実的でない利確/損切り水準が算出されることを確認したため導入した。
+MAX_SR_DISTANCE_ATR_MULTIPLIER = 8
+
+# リスクリワード比がこれを下回る取引プランは、様子見に格下げする。
+# 実データ検証で、この閾値を導入すると勝率は下がるもののプロフィット
+# ファクター・累計損益ともに改善することを確認したため導入した。
+MIN_RISK_REWARD_RATIO = 2.0
 
 
 @dataclass
@@ -60,8 +71,9 @@ def build_trade_plan(
 ):
     """判定された方針から新規指値・利確・損切りの価格プランを組み立てる。
 
-    サポート/レジスタンスが近傍に存在すればそれを損切り・利確の基準に使い、
-    存在しない場合はATR（値幅のボラティリティ指標）ベースの距離で代替する。
+    サポート/レジスタンスが近傍（エントリーからATRのMAX_SR_DISTANCE_ATR_MULTIPLIER倍
+    以内）に存在すればそれを損切り・利確の基準に使い、存在しない場合や遠すぎる場合は
+    ATR（値幅のボラティリティ指標）ベースの距離で代替する。
 
     Args:
         stance: BUY/SELL/HOLD
@@ -79,20 +91,27 @@ def build_trade_plan(
     support = sr.get("support")
     resistance = sr.get("resistance")
     notes = []
+    max_distance = MAX_SR_DISTANCE_ATR_MULTIPLIER * atr
 
     if stance == BUY:
         entry = current_price - ENTRY_ATR_MULTIPLIER * atr
 
-        if support and support["price"] < entry:
+        if support and support["price"] < entry and (entry - support["price"]) <= max_distance:
             stop_loss = support["price"] * (1 - SR_STOP_BUFFER_PCT)
             notes.append(f"損切りは直近サポート({support['price']:.{decimals}f})の少し下に設定")
+        elif support and support["price"] < entry:
+            stop_loss = entry - STOP_ATR_MULTIPLIER * atr
+            notes.append(f"直近サポート({support['price']:.{decimals}f})が遠すぎるためATRベースで損切りを設定")
         else:
             stop_loss = entry - STOP_ATR_MULTIPLIER * atr
             notes.append("近傍にサポートがないためATRベースで損切りを設定")
 
-        if resistance:
+        if resistance and (resistance["price"] - entry) <= max_distance:
             take_profit = resistance["price"]
             notes.append(f"利確は直近レジスタンス({resistance['price']:.{decimals}f})を目標")
+        elif resistance:
+            take_profit = entry + TARGET_ATR_MULTIPLIER * atr
+            notes.append(f"直近レジスタンス({resistance['price']:.{decimals}f})が遠すぎるためATRベースで利確を設定")
         else:
             take_profit = entry + TARGET_ATR_MULTIPLIER * atr
             notes.append("近傍にレジスタンスがないためATRベースで利確を設定")
@@ -100,16 +119,22 @@ def build_trade_plan(
     else:  # SELL
         entry = current_price + ENTRY_ATR_MULTIPLIER * atr
 
-        if resistance and resistance["price"] > entry:
+        if resistance and resistance["price"] > entry and (resistance["price"] - entry) <= max_distance:
             stop_loss = resistance["price"] * (1 + SR_STOP_BUFFER_PCT)
             notes.append(f"損切りは直近レジスタンス({resistance['price']:.{decimals}f})の少し上に設定")
+        elif resistance and resistance["price"] > entry:
+            stop_loss = entry + STOP_ATR_MULTIPLIER * atr
+            notes.append(f"直近レジスタンス({resistance['price']:.{decimals}f})が遠すぎるためATRベースで損切りを設定")
         else:
             stop_loss = entry + STOP_ATR_MULTIPLIER * atr
             notes.append("近傍にレジスタンスがないためATRベースで損切りを設定")
 
-        if support:
+        if support and (entry - support["price"]) <= max_distance:
             take_profit = support["price"]
             notes.append(f"利確は直近サポート({support['price']:.{decimals}f})を目標")
+        elif support:
+            take_profit = entry - TARGET_ATR_MULTIPLIER * atr
+            notes.append(f"直近サポート({support['price']:.{decimals}f})が遠すぎるためATRベースで利確を設定")
         else:
             take_profit = entry - TARGET_ATR_MULTIPLIER * atr
             notes.append("近傍にサポートがないためATRベースで利確を設定")
@@ -213,11 +238,15 @@ def decide_stance(
         stance = HOLD
 
     trade_plan = build_trade_plan(stance, current_price, latest["atr14"], sr, decimals)
-    if trade_plan and trade_plan.risk_reward_ratio < MIN_RECOMMENDED_RR:
+
+    # リスクリワード比が低すぎる取引プランは、様子見に格下げする
+    if trade_plan and trade_plan.risk_reward_ratio < MIN_RISK_REWARD_RATIO:
         cautions.append(
-            f"リスクリワード比が{trade_plan.risk_reward_ratio:.2f}倍と低め"
-            f"（目安{MIN_RECOMMENDED_RR}倍以上）のため、エントリーは慎重に検討してください。"
+            f"リスクリワード比が{trade_plan.risk_reward_ratio:.2f}倍と低すぎる"
+            f"（目安{MIN_RISK_REWARD_RATIO}倍以上）ため、様子見に切り替えました。"
         )
+        stance = HOLD
+        trade_plan = None
 
     return StanceResult(
         stance=stance,
