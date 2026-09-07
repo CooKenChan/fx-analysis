@@ -82,12 +82,13 @@ def compute_ranking():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def compute_return_ranking(warmup: int, max_holding_days: int) -> list:
+def compute_return_ranking(warmup: int, max_holding_days: int, entry_expiry_days: int = 10) -> list:
     """全通貨ペアを日足でバックテストし、累計リターンの高い順にランク付けする。
 
     Args:
         warmup: run_backtest()に渡すウォームアップ日数
         max_holding_days: run_backtest()に渡す最大保有日数
+        entry_expiry_days: run_backtest()に渡す指値の有効期限（日数）
 
     Returns:
         {"pair", "total_trades", "win_rate", "profit_factor", "total_return_pct"} のリスト
@@ -100,7 +101,11 @@ def compute_return_ranking(warmup: int, max_holding_days: int) -> list:
         try:
             df = load_data(pair, "日足")
             result = run_backtest(
-                df, decimals=price_decimals(pair), warmup=warmup, max_holding_days=max_holding_days
+                df,
+                decimals=price_decimals(pair),
+                warmup=warmup,
+                max_holding_days=max_holding_days,
+                entry_expiry_days=entry_expiry_days,
             )
         except Exception:
             continue

@@ -99,7 +99,7 @@ def main():
             st.markdown(f"- {note}")
 
     st.markdown("**マルチタイムフレーム判定**")
-    st.table(stance.mtf["trends"])
+    st.table(pd.Series(stance.mtf["trends"], name="トレンド"))
 
     st.markdown("**サポート・レジスタンス**")
     support = stance.sr_levels["support"]

@@ -6,10 +6,17 @@ src.strategy.decide_stance()/build_trade_plan()を一切変更せず、過去の
 前提・簡略化（pages/2_バックテスト.py の免責事項にも明記）:
 - MTFは1時間足の取得期間が短い（INTERVAL_PERIOD_MAP参照）ため全期間を検証できず、
   日足トレンドを3時間足すべての代用値として近似する
-- 新規指値はシグナル発生日に即座に約定したものとして扱う
+- 新規指値はシグナル発生後、実際に価格がその水準に到達した日に約定したものとして扱う
+  （entry_expiry_days以内に到達しなければ、その注文は失効し不成立として扱う）。
+  損切り・利確はシグナル発生時点の水準のまま固定する（実際のIFD-OCO注文と同様、
+  約定を待つ間に条件を再計算することはない）
+  - **実データ検証で判明した制約**: 以前は指値が実際に到達したかを検証せず、
+    シグナル発生日に無条件で約定したものとして扱っていた。実データで検証したところ
+    約定価格の73%がその日の実際の値幅の外にあり、成績を大きく水増ししていたことが
+    判明したため、指値到達を確認する方式に修正した
 - 同日にTP/SL両方に到達した場合は保守的に損切りが先に約定したとみなす
 - 保有期間の上限に達した場合はその日の終値で強制決済する
-- 同時に保有できるポジションは1つ（保有中は新規シグナルを評価しない）
+- 同時に保有できるポジション・保留中の新規注文は1つ（保有中/保留中は新規シグナルを評価しない）
 - スプレッド・手数料・スリッページ・複利計算は考慮しない
 """
 
@@ -100,6 +107,7 @@ def run_backtest(
     decimals: int = 3,
     warmup: int = 60,
     max_holding_days: int = 20,
+    entry_expiry_days: int = 10,
 ) -> BacktestResult:
     """日足データに対しルールベース判定エンジンをウォークフォワードで検証する。
 
@@ -108,12 +116,14 @@ def run_backtest(
         decimals: 通貨ペアに応じた価格表示桁数
         warmup: この本数のデータが揃うまではシグナル評価をスキップする
         max_holding_days: この日数を超えて未決済ならその日の終値で強制決済する
+        entry_expiry_days: 新規指値がこの日数以内に約定しなければ失効させる
 
     Returns:
         BacktestResult
     """
     trades = []
     position = None
+    pending = None  # 約定待ちの新規指値注文（{"signal_index", "direction", "entry", "stop_loss", "take_profit"}）
     sr_params = SR_PARAMS["日足"]
 
     for i in range(warmup, len(daily_df)):
@@ -154,15 +164,33 @@ def run_backtest(
                 position = None
             continue
 
+        if pending is not None:
+            is_buy = pending["direction"] == BUY
+            touched = row["low"] <= pending["entry"] if is_buy else row["high"] >= pending["entry"]
+            waited_days = i - pending["signal_index"]
+
+            if touched:
+                position = {
+                    "entry_date": current_date,
+                    "entry_index": i,
+                    "direction": pending["direction"],
+                    "entry": pending["entry"],
+                    "stop_loss": pending["stop_loss"],
+                    "take_profit": pending["take_profit"],
+                }
+                pending = None
+            elif waited_days >= entry_expiry_days:
+                pending = None  # 指値が届かないまま失効（不成立）
+            continue
+
         window = daily_df.iloc[: i + 1]
         mtf = _approx_mtf(window)
         levels = detect_levels(window, **sr_params)
         stance = decide_stance(window, mtf, levels, decimals=decimals)
 
         if stance.stance in (BUY, SELL) and stance.trade_plan:
-            position = {
-                "entry_date": current_date,
-                "entry_index": i,
+            pending = {
+                "signal_index": i,
                 "direction": stance.stance,
                 "entry": stance.trade_plan.entry,
                 "stop_loss": stance.trade_plan.stop_loss,

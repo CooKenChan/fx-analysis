@@ -22,15 +22,16 @@ st.caption(
 if "selected_pair" not in st.session_state:
     st.session_state.selected_pair = next(iter(PAIR_TICKERS))
 
-col1, col2 = st.columns(2)
+col1, col2, col3 = st.columns(3)
 warmup = col1.number_input("ウォームアップ日数", min_value=30, max_value=200, value=60, step=10)
-max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=1, step=1)
+max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=20, step=1)
+entry_expiry_days = col3.number_input("指値の有効期限（日）", min_value=1, max_value=30, value=10, step=1)
 
 if st.button("🔄 今すぐ再計算"):
     st.cache_data.clear()
 
 with st.spinner("全通貨ペアをバックテスト中..."):
-    ranking = compute_return_ranking(warmup, max_holding_days)
+    ranking = compute_return_ranking(warmup, max_holding_days, entry_expiry_days)
 
 for rank, row in enumerate(ranking, start=1):
     with st.container(border=True):
