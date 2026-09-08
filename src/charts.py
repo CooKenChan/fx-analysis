@@ -72,12 +72,12 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
         col=1,
     )
     fig.add_trace(
-        go.Scatter(x=df.index, y=df["sma20"], name="SMA20", line=dict(width=1)),
+        go.Scatter(x=df.index, y=df["ema20"], name="EMA20", line=dict(width=1)),
         row=1,
         col=1,
     )
     fig.add_trace(
-        go.Scatter(x=df.index, y=df["sma50"], name="SMA50", line=dict(width=1)),
+        go.Scatter(x=df.index, y=df["ema50"], name="EMA50", line=dict(width=1)),
         row=1,
         col=1,
     )

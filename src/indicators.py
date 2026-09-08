@@ -1,8 +1,8 @@
-"""テクニカル指標（SMA・RSI・MACD・ボリンジャーバンド）の計算。"""
+"""テクニカル指標（EMA・RSI・MACD・ボリンジャーバンド）の計算。"""
 
 import pandas as pd
 from ta.momentum import RSIIndicator
-from ta.trend import ADXIndicator, MACD, SMAIndicator
+from ta.trend import ADXIndicator, EMAIndicator, MACD
 from ta.volatility import AverageTrueRange, BollingerBands
 
 
@@ -13,14 +13,14 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
         df: open/high/low/close/volume列を持つDataFrame
 
     Returns:
-        sma20/sma50/rsi14/macd/macd_signal/macd_diff/bb_high/bb_mid/bb_low/atr14/adx14
+        ema20/ema50/rsi14/macd/macd_signal/macd_diff/bb_high/bb_mid/bb_low/atr14/adx14
         列を追加したDataFrame
     """
     result = df.copy()
     close = result["close"]
 
-    result["sma20"] = SMAIndicator(close, window=20).sma_indicator()
-    result["sma50"] = SMAIndicator(close, window=50).sma_indicator()
+    result["ema20"] = EMAIndicator(close, window=20).ema_indicator()
+    result["ema50"] = EMAIndicator(close, window=50).ema_indicator()
 
     rsi = RSIIndicator(close, window=14)
     result["rsi14"] = rsi.rsi()

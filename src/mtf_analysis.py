@@ -29,7 +29,7 @@ def resample_to_4h(df_1h: pd.DataFrame) -> pd.DataFrame:
 
 
 def classify_trend(df_with_indicators: pd.DataFrame, flat_threshold_pct: float = 0.0005) -> str:
-    """直近のSMA20とSMA50の関係からトレンド方向を判定する。
+    """直近のEMA20とEMA50の関係からトレンド方向を判定する。
 
     Args:
         df_with_indicators: indicators.add_indicators()適用済みのDataFrame
@@ -39,12 +39,12 @@ def classify_trend(df_with_indicators: pd.DataFrame, flat_threshold_pct: float =
         "上昇" / "下降" / "横ばい"
     """
     latest = df_with_indicators.iloc[-1]
-    sma20, sma50 = latest["sma20"], latest["sma50"]
+    ema20, ema50 = latest["ema20"], latest["ema50"]
 
-    diff_pct = abs(sma20 - sma50) / sma50
+    diff_pct = abs(ema20 - ema50) / ema50
     if diff_pct < flat_threshold_pct:
         return TREND_FLAT
-    return TREND_UP if sma20 > sma50 else TREND_DOWN
+    return TREND_UP if ema20 > ema50 else TREND_DOWN
 
 
 def analyze_mtf(trends: dict) -> dict:

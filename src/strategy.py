@@ -151,18 +151,18 @@ def decide_stance(
     cautions = []
     score = 0
 
-    # トレンド（SMA20 vs SMA50）
-    if latest["sma20"] > latest["sma50"]:
+    # トレンド（EMA20 vs EMA50）
+    if latest["ema20"] > latest["ema50"]:
         score += 2
         local_trend = "上昇"
-        reasons.append("SMA20がSMA50を上回っており上昇トレンドを示唆（+2）")
-    elif latest["sma20"] < latest["sma50"]:
+        reasons.append("EMA20がEMA50を上回っており上昇トレンドを示唆（+2）")
+    elif latest["ema20"] < latest["ema50"]:
         score -= 2
         local_trend = "下降"
-        reasons.append("SMA20がSMA50を下回っており下降トレンドを示唆（-2）")
+        reasons.append("EMA20がEMA50を下回っており下降トレンドを示唆（-2）")
     else:
         local_trend = "横ばい"
-        reasons.append("SMA20とSMA50がほぼ同水準で明確なトレンドなし（0）")
+        reasons.append("EMA20とEMA50がほぼ同水準で明確なトレンドなし（0）")
 
     # ADX（トレンドの強さ）。方向は判定せず、既存のトレンド方向を補強/減信するのみ。
     # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
@@ -230,7 +230,7 @@ def decide_stance(
     if pattern["caution"]:
         cautions.append(pattern["caution"])
 
-    # グランビルの法則（SMA20と価格の位置関係・傾き）
+    # グランビルの法則（EMA20と価格の位置関係・傾き）
     granville = detect_granville_signal(base_df)
     if granville["reason"]:
         score += granville["score"]
