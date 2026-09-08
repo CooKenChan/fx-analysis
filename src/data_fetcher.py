@@ -19,12 +19,8 @@ PAIR_TICKERS = {
 }
 
 INTERVAL_PERIOD_MAP = {
-    "日足": {"interval": "1d", "period": "5y"},
-    # 環境認識（EMA20/50・サポレジ検出）に十分な履歴を確保するため2年分取得する
-    "1時間足": {"interval": "1h", "period": "2y"},
-    # yfinanceの制約により15分足・5分足は直近60日分までしか取得できない
-    "15分足": {"interval": "15m", "period": "60d"},
-    "5分足": {"interval": "5m", "period": "60d"},
+    "1時間足": {"interval": "1h", "period": "1mo"},
+    "日足": {"interval": "1d", "period": "1y"},
 }
 
 

@@ -1,62 +1,39 @@
-"""3段階カスケード型の売買判定エンジン（doc/判定ロジック仕様.md に準拠）。
-
-これまでのテクニカル指標スコア合算方式（複数の指標を加点・減点して閾値判定する
-「シグナル検知」型）を廃止し、ユーザーが実際に使っている裁量トレード手法を
-そのままルール化した。この手法は「シグナルを検知する」のではなく「選択した
-通貨ペアについて、今この瞬間に成立している/成立しつつある取引提案を1つ組み立てる」
-ことを目的とする。
-
-判定は3段階のカスケードで行い、前段が成立して初めて次段の判定に意味を持たせる。
-
-    ①環境認識（1時間足）: EMA20/EMA50の並びで方向性を判定し、価格が重要サポート/
-      レジスタンスのどちら側にあるか、反対側の次のレベルまで十分な値幅
-      （ATRのMIN_ROOM_ATR_MULT倍以上）があるかを確認する。サポート/レジスタンスは
-      doc記載の優先順位に従い4時間足のレベルを優先し、なければ1時間足の
-      レベルにフォールバックする（4時間足は1時間足データをresample_to_4h()で
-      合成するため、新たなデータ取得は不要）。
-    ②セットアップ（15分足）: ①の方向に沿って、価格が重要ラインまで押し目/戻り
-      （許容誤差PULLBACK_TOLERANCE_PCT）を作り、RSI(15分足)が反転方向に向き
-      始めているかを確認する。
-    ③トリガー（5分足）: 反発/反落ローソク足（candlestick.detect_pattern()の
-      スコアが方向と一致）＋直近RECENT_HIGH_LOW_BARS本の高値/安値のブレイク＋
-      RSI(5分足)が方向を確認、の3条件が揃って初めてエントリーとする。
-
-取引プランは常に算出する。①が成立していれば（②③が未成立でも）暫定のプランを
-組み立て、「条件が整えばこの水準で提案する見込み」として提示する。③まで揃った
-場合のみ「今すぐ提案できる状態」として扱う。
-
-なお、以前の指標スコア方式で導入していたMIN_RISK_REWARD_RATIO・
-MAX_SR_DISTANCE_ATR_MULTIPLIERのような後付けの安全フィルターは設けない。
-値幅・RRの妥当性は①の値幅確認に一本化されており、doc記載の推奨RR
-（1:1.5以上）は取引プランへの注意書きとして表示するに留める。
-"""
+"""テクニカル分析・MTF分析・サポレジ分析を統合したルールベース売買方針判定。"""
 
 from dataclasses import dataclass, field
 
 import pandas as pd
 
 from src.candlestick import detect_pattern
+from src.granville import detect_granville_signal
 from src.support_resistance import nearest_levels
 
 BUY = "買い"
 SELL = "売り"
 HOLD = "様子見"
 
-# ①環境認識: 反対側の次のレベルまでこの倍率(ATR基準)以上の値幅が必要
-MIN_ROOM_ATR_MULT = 1.5
+RSI_NEUTRAL_LOW = 45
+RSI_NEUTRAL_HIGH = 55
+RSI_OVERBOUGHT = 70
+RSI_OVERSOLD = 30
 
-# ②セットアップ: 重要ラインへの押し目/戻りとみなす許容誤差
-PULLBACK_TOLERANCE_PCT = 0.0015
+# ADX: トレンドの「強さ」を測る指標（方向は示さない）。
+# 20未満は方向系シグナルの信頼性が下がるレンジ相場、25以上は強いトレンドとみなす。
+ADX_WEAK_TREND = 20
+ADX_STRONG_TREND = 25
 
-# ③トリガー: 直近何本(5分足)の高値/安値をブレイク対象とするか（6本=30分）
-RECENT_HIGH_LOW_BARS = 6
+BUY_THRESHOLD = 3
+SELL_THRESHOLD = -3
 
-# 損切り: サポート/レジスタンスの外側に置くATR倍率（doc推奨0.3〜0.5の中間値）
-STOP_ATR_MULT = 0.4
+# サポート/レジスタンスへの「近接」とみなす価格乖離の許容範囲
+SR_PROXIMITY_PCT = 0.003
 
-# doc記載の推奨リスクリワード比（取引プランを様子見に格下げはしないが、
-# 下回る場合は注意書きとして表示する）
-RECOMMENDED_RISK_REWARD_RATIO = 1.5
+# 取引プラン計算用のATR倍率・バッファ
+ENTRY_ATR_MULTIPLIER = 0.5  # 新規指値: 現在値からの押し目/戻り幅
+STOP_ATR_MULTIPLIER = 1.5  # サポレジがない場合の損切り幅
+TARGET_ATR_MULTIPLIER = 2.5  # サポレジがない場合の利確幅
+SR_STOP_BUFFER_PCT = 0.001  # サポレジのすぐ外側に損切りを置くための余白
+MIN_RECOMMENDED_RR = 1.5  # これを下回るリスクリワード比は注意喚起
 
 
 @dataclass
@@ -69,275 +46,74 @@ class TradePlan:
 
 
 @dataclass
-class BiasResult:
-    """①環境認識（1時間足）の結果。"""
-
-    direction: str  # BUY/SELL/HOLD（HOLDは方向感なし＝以降の段階は評価対象外）
-    reasons: list = field(default_factory=list)
-    current_price: float = 0.0
-    atr: float = 0.0
-    key_level: dict = None  # BUY: 直近サポート, SELL: 直近レジスタンス
-    target_level: dict = None  # BUY: 直近レジスタンス, SELL: 直近サポート
-
-
-@dataclass
-class SetupResult:
-    """②セットアップ（15分足）の結果。"""
-
-    ready: bool
-    reasons: list = field(default_factory=list)
-
-
-@dataclass
-class TriggerResult:
-    """③トリガー（5分足）の結果。"""
-
-    ready: bool
-    reasons: list = field(default_factory=list)
-
-
-@dataclass
 class StanceResult:
     stance: str
-    stage: int  # 0=方向感なし, 1=環境認識のみ, 2=セットアップ成立, 3=トリガー成立
-    bias: BiasResult
-    setup: SetupResult
-    trigger: TriggerResult
+    score: int
+    reasons: list = field(default_factory=list)
     cautions: list = field(default_factory=list)
     sr_levels: dict = field(default_factory=dict)
+    mtf: dict = field(default_factory=dict)
     trade_plan: TradePlan = None
 
 
-def evaluate_hourly_bias(
-    hourly_df: pd.DataFrame, levels_4h: list, levels_1h: list, decimals: int = 3
-) -> BiasResult:
-    """1時間足のEMA20/50・サポレジ・値幅から環境認識を判定する。
+def build_trade_plan(
+    stance: str, current_price: float, atr: float, sr: dict, decimals: int = 3
+):
+    """判定された方針から新規指値・利確・損切りの価格プランを組み立てる。
 
-    サポート/レジスタンスは、doc/判定ロジック仕様.md が定める優先順位
-    （①4時間足の高安 → ②1時間足で複数回反応した価格帯）に従い、
-    4時間足のレベルを優先し、なければ1時間足のレベルにフォールバックする。
-
-    Args:
-        hourly_df: indicators.add_indicators()適用済みの1時間足DataFrame
-        levels_4h: support_resistance.detect_levels()を4時間足に適用した結果
-        levels_1h: support_resistance.detect_levels()を1時間足に適用した結果
-        decimals: 通貨ペアに応じた価格表示桁数
-
-    Returns:
-        BiasResult
-    """
-    latest = hourly_df.iloc[-1]
-    current_price = latest["close"]
-    ema20, ema50 = latest["ema20"], latest["ema50"]
-    atr = latest["atr14"]
-    sr_4h = nearest_levels(levels_4h, current_price)
-    sr_1h = nearest_levels(levels_1h, current_price)
-    support = sr_4h["support"] or sr_1h["support"]
-    resistance = sr_4h["resistance"] or sr_1h["resistance"]
-    support_source = "4時間足" if sr_4h["support"] else "1時間足"
-    resistance_source = "4時間足" if sr_4h["resistance"] else "1時間足"
-    reasons = []
-
-    if current_price > ema20 > ema50:
-        direction = BUY
-        reasons.append(
-            f"価格({current_price:.{decimals}f})がEMA20({ema20:.{decimals}f})>"
-            f"EMA50({ema50:.{decimals}f})の上にあり上昇環境"
-        )
-    elif current_price < ema20 < ema50:
-        direction = SELL
-        reasons.append(
-            f"価格({current_price:.{decimals}f})がEMA20({ema20:.{decimals}f})<"
-            f"EMA50({ema50:.{decimals}f})の下にあり下降環境"
-        )
-    else:
-        direction = HOLD
-        reasons.append("価格とEMA20・EMA50の並びが揃っておらず環境認識は成立しません")
-
-    if direction == HOLD:
-        return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
-
-    key_level = support if direction == BUY else resistance
-    target_level = resistance if direction == BUY else support
-    key_label = "サポート" if direction == BUY else "レジスタンス"
-    target_label = "レジスタンス" if direction == BUY else "サポート"
-    key_source = support_source if direction == BUY else resistance_source
-    target_source = resistance_source if direction == BUY else support_source
-
-    if key_level is None:
-        reasons.append(f"重要な{key_label}が見当たらないため環境認識は成立しません")
-        return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
-
-    is_key_on_correct_side = (
-        key_level["price"] < current_price if direction == BUY else key_level["price"] > current_price
-    )
-    if not is_key_on_correct_side:
-        reasons.append(f"直近の{key_label}({key_level['price']:.{decimals}f})が価格の想定側にないため環境認識は成立しません")
-        return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
-
-    reasons.append(f"価格は{key_source}の重要{key_label}({key_level['price']:.{decimals}f})の側に位置")
-
-    if target_level is None:
-        reasons.append(f"次の{target_label}が見当たらず値幅を確認できないため環境認識は成立しません")
-        return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
-
-    room = abs(target_level["price"] - current_price)
-    if atr <= 0 or room < MIN_ROOM_ATR_MULT * atr:
-        room_atr = room / atr if atr > 0 else 0.0
-        reasons.append(
-            f"次の{target_label}（{target_source}、{target_level['price']:.{decimals}f}）までの値幅が"
-            f"ATRの{room_atr:.1f}倍（必要{MIN_ROOM_ATR_MULT}倍）しかないため環境認識は成立しません"
-        )
-        return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
-
-    reasons.append(f"次の{target_label}（{target_source}）までの値幅はATRの{room / atr:.1f}倍あり十分（環境認識成立）")
-
-    return BiasResult(
-        direction=direction,
-        reasons=reasons,
-        current_price=current_price,
-        atr=atr,
-        key_level=key_level,
-        target_level=target_level,
-    )
-
-
-def evaluate_15m_setup(m15_df: pd.DataFrame, bias: BiasResult) -> SetupResult:
-    """15分足の押し目/戻り＋RSI転換からセットアップを判定する。
+    サポート/レジスタンスが近傍に存在すればそれを損切り・利確の基準に使い、
+    存在しない場合はATR（値幅のボラティリティ指標）ベースの距離で代替する。
 
     Args:
-        m15_df: indicators.add_indicators()適用済みの15分足DataFrame
-        bias: evaluate_hourly_bias()の結果
+        stance: BUY/SELL/HOLD
+        current_price: 現在値
+        atr: 直近のATR14
+        sr: support_resistance.nearest_levels()の結果
+        decimals: 通貨ペアに応じた価格表示桁数（notes文字列の整形に使用）
 
     Returns:
-        SetupResult
+        TradePlan、様子見の場合はNone
     """
-    if bias.direction == HOLD:
-        return SetupResult(ready=False, reasons=["環境認識が成立していないため評価対象外"])
-    if len(m15_df) < 2:
-        return SetupResult(ready=False, reasons=["15分足データが不足しています"])
+    if stance == HOLD:
+        return None
 
-    key_level = bias.key_level
-    latest = m15_df.iloc[-1]
-    prev = m15_df.iloc[-2]
-    price = latest["close"]
-    reasons = []
-
-    pullback_pct = abs(price - key_level["price"]) / key_level["price"]
-    is_pullback = pullback_pct <= PULLBACK_TOLERANCE_PCT
-    if is_pullback:
-        reasons.append(f"15分足の価格が重要ラインに押し目/戻り（誤差{pullback_pct * 100:.2f}%）")
-    else:
-        reasons.append(
-            f"15分足の価格が重要ラインまで押し目/戻りを作っていません（誤差{pullback_pct * 100:.2f}%）"
-        )
-
-    if bias.direction == BUY:
-        is_momentum_turning = latest["rsi14"] > prev["rsi14"]
-    else:
-        is_momentum_turning = latest["rsi14"] < prev["rsi14"]
-
-    if is_momentum_turning:
-        reasons.append(f"15分足RSI({prev['rsi14']:.1f}→{latest['rsi14']:.1f})が反転方向に向き始めています")
-    else:
-        reasons.append(f"15分足RSI({prev['rsi14']:.1f}→{latest['rsi14']:.1f})はまだ反転方向に向いていません")
-
-    ready = is_pullback and is_momentum_turning
-    return SetupResult(ready=ready, reasons=reasons)
-
-
-def evaluate_5m_trigger(m5_df: pd.DataFrame, bias: BiasResult, setup: SetupResult) -> TriggerResult:
-    """5分足の反発ローソク足＋高安ブレイク＋RSI確認からトリガーを判定する。
-
-    Args:
-        m5_df: indicators.add_indicators()適用済みの5分足DataFrame
-        bias: evaluate_hourly_bias()の結果
-        setup: evaluate_15m_setup()の結果
-
-    Returns:
-        TriggerResult
-    """
-    if not setup.ready:
-        return TriggerResult(ready=False, reasons=["セットアップが成立していないため評価対象外"])
-    if len(m5_df) < RECENT_HIGH_LOW_BARS + 2:
-        return TriggerResult(ready=False, reasons=["5分足データが不足しています"])
-
-    reasons = []
-    latest = m5_df.iloc[-1]
-    prev = m5_df.iloc[-2]
-
-    # 反発ローソク足: 押し目/戻り自体が方向に対する逆行なので、
-    # detect_patternには逆側のトレンドを渡してその反転パターンを検出する
-    opposite_trend = "下降" if bias.direction == BUY else "上昇"
-    pattern = detect_pattern(m5_df, opposite_trend)
-    candle_ok = pattern["score"] > 0 if bias.direction == BUY else pattern["score"] < 0
-    if candle_ok:
-        reasons.append(f"反発を示すローソク足パターンを検出: {pattern['reason']}")
-    else:
-        reasons.append("反発を示すローソク足パターンがまだ確認できません")
-
-    # 直近高値/安値のブレイク（直近RECENT_HIGH_LOW_BARS本、現在の足は含めない）
-    recent_window = m5_df.iloc[-(RECENT_HIGH_LOW_BARS + 1):-1]
-    if bias.direction == BUY:
-        recent_high = recent_window["high"].max()
-        breakout_ok = latest["close"] > recent_high
-        reasons.append(
-            (f"直近{RECENT_HIGH_LOW_BARS}本の高値({recent_high:.5f})を上抜けました" if breakout_ok
-             else f"直近{RECENT_HIGH_LOW_BARS}本の高値({recent_high:.5f})をまだ上抜いていません")
-        )
-    else:
-        recent_low = recent_window["low"].min()
-        breakout_ok = latest["close"] < recent_low
-        reasons.append(
-            (f"直近{RECENT_HIGH_LOW_BARS}本の安値({recent_low:.5f})を下抜けました" if breakout_ok
-             else f"直近{RECENT_HIGH_LOW_BARS}本の安値({recent_low:.5f})をまだ下抜いていません")
-        )
-
-    if bias.direction == BUY:
-        rsi_ok = latest["rsi14"] > prev["rsi14"]
-    else:
-        rsi_ok = latest["rsi14"] < prev["rsi14"]
-    reasons.append(
-        f"5分足RSI({prev['rsi14']:.1f}→{latest['rsi14']:.1f})は方向{'に一致' if rsi_ok else 'とは不一致'}"
-    )
-
-    ready = candle_ok and breakout_ok and rsi_ok
-    return TriggerResult(ready=ready, reasons=reasons)
-
-
-def build_trade_plan(direction: str, current_price: float, bias: BiasResult, decimals: int = 3) -> TradePlan:
-    """環境認識で確定した重要レベルから取引プランを組み立てる。
-
-    エントリーは現在値（③のブレイク発生時点の実勢価格の目安）、損切りは
-    重要レベルの少し外側（ATR×STOP_ATR_MULT）、利確は反対側の次のレベルとする。
-
-    Args:
-        direction: BUY/SELL
-        current_price: 現在値（プランのエントリー目安として使う）
-        bias: evaluate_hourly_bias()の結果（key_level/target_level/atrを使用）
-        decimals: 通貨ペアに応じた価格表示桁数
-
-    Returns:
-        TradePlan
-    """
-    key_level = bias.key_level
-    target_level = bias.target_level
-    atr = bias.atr
-    entry = current_price
+    support = sr.get("support")
+    resistance = sr.get("resistance")
     notes = []
 
-    if direction == BUY:
-        stop_loss = key_level["price"] - STOP_ATR_MULT * atr
-        take_profit = target_level["price"]
-        notes.append(f"エントリー目安は重要サポート({key_level['price']:.{decimals}f})付近")
-        notes.append(f"損切りはサポートの少し下（ATR×{STOP_ATR_MULT}）に設定")
-        notes.append(f"利確は次のレジスタンス({take_profit:.{decimals}f})を目標")
-    else:
-        stop_loss = key_level["price"] + STOP_ATR_MULT * atr
-        take_profit = target_level["price"]
-        notes.append(f"エントリー目安は重要レジスタンス({key_level['price']:.{decimals}f})付近")
-        notes.append(f"損切りはレジスタンスの少し上（ATR×{STOP_ATR_MULT}）に設定")
-        notes.append(f"利確は次のサポート({take_profit:.{decimals}f})を目標")
+    if stance == BUY:
+        entry = current_price - ENTRY_ATR_MULTIPLIER * atr
+
+        if support and support["price"] < entry:
+            stop_loss = support["price"] * (1 - SR_STOP_BUFFER_PCT)
+            notes.append(f"損切りは直近サポート({support['price']:.{decimals}f})の少し下に設定")
+        else:
+            stop_loss = entry - STOP_ATR_MULTIPLIER * atr
+            notes.append("近傍にサポートがないためATRベースで損切りを設定")
+
+        if resistance:
+            take_profit = resistance["price"]
+            notes.append(f"利確は直近レジスタンス({resistance['price']:.{decimals}f})を目標")
+        else:
+            take_profit = entry + TARGET_ATR_MULTIPLIER * atr
+            notes.append("近傍にレジスタンスがないためATRベースで利確を設定")
+
+    else:  # SELL
+        entry = current_price + ENTRY_ATR_MULTIPLIER * atr
+
+        if resistance and resistance["price"] > entry:
+            stop_loss = resistance["price"] * (1 + SR_STOP_BUFFER_PCT)
+            notes.append(f"損切りは直近レジスタンス({resistance['price']:.{decimals}f})の少し上に設定")
+        else:
+            stop_loss = entry + STOP_ATR_MULTIPLIER * atr
+            notes.append("近傍にレジスタンスがないためATRベースで損切りを設定")
+
+        if support:
+            take_profit = support["price"]
+            notes.append(f"利確は直近サポート({support['price']:.{decimals}f})を目標")
+        else:
+            take_profit = entry - TARGET_ATR_MULTIPLIER * atr
+            notes.append("近傍にサポートがないためATRベースで利確を設定")
 
     risk = abs(entry - stop_loss)
     reward = abs(take_profit - entry)
@@ -352,69 +128,169 @@ def build_trade_plan(direction: str, current_price: float, bias: BiasResult, dec
     )
 
 
-def _current_price(hourly_df: pd.DataFrame, m15_df: pd.DataFrame, m5_df: pd.DataFrame) -> float:
-    """最も粒度の細かい足の終値を現在値として使う。"""
-    for df in (m5_df, m15_df, hourly_df):
-        if df is not None and len(df) > 0:
-            return df.iloc[-1]["close"]
-    raise ValueError("有効な価格データがありません")
-
-
 def decide_stance(
-    hourly_df: pd.DataFrame,
-    m15_df: pd.DataFrame,
-    m5_df: pd.DataFrame,
-    levels_4h: list,
-    levels_1h: list,
-    decimals: int = 3,
+    base_df: pd.DataFrame, mtf: dict, levels: list, decimals: int = 3
 ) -> StanceResult:
-    """3段階カスケードを順に評価し、選択中通貨ペアの取引提案を組み立てる。
+    """テクニカル指標・MTF・サポレジを統合し売買方針をルールベースで判定する。
+
+    各ルールは加点・減点として明示的にreasonsへ積み上げるため、
+    最終判定の根拠は常にスコアリング過程そのものとして説明できる。
 
     Args:
-        hourly_df: indicators.add_indicators()適用済みの1時間足DataFrame
-        m15_df: indicators.add_indicators()適用済みの15分足DataFrame
-        m5_df: indicators.add_indicators()適用済みの5分足DataFrame
-        levels_4h: support_resistance.detect_levels()を4時間足に適用した結果
-        levels_1h: support_resistance.detect_levels()を1時間足に適用した結果
-        decimals: 通貨ペアに応じた価格表示桁数
+        base_df: 表示中足種のindicators.add_indicators()適用済みDataFrame
+        mtf: mtf_analysis.analyze_mtf()の結果
+        levels: support_resistance.detect_levels()の結果
+        decimals: 通貨ペアに応じた価格表示桁数（JPYペア=3、それ以外=5が目安）
 
     Returns:
         StanceResult
     """
-    bias = evaluate_hourly_bias(hourly_df, levels_4h, levels_1h, decimals)
-    setup = evaluate_15m_setup(m15_df, bias)
-    trigger = evaluate_5m_trigger(m5_df, bias, setup)
-
-    if bias.direction == HOLD:
-        stage = 0
-    elif not setup.ready:
-        stage = 1
-    elif not trigger.ready:
-        stage = 2
-    else:
-        stage = 3
-
+    latest = base_df.iloc[-1]
+    current_price = latest["close"]
+    reasons = []
     cautions = []
-    trade_plan = None
-    if bias.direction != HOLD:
-        current_price = _current_price(hourly_df, m15_df, m5_df)
-        trade_plan = build_trade_plan(bias.direction, current_price, bias, decimals)
-        if trade_plan.risk_reward_ratio < RECOMMENDED_RISK_REWARD_RATIO:
-            cautions.append(
-                f"リスクリワード比が1:{trade_plan.risk_reward_ratio:.2f}とdoc推奨水準"
-                f"（1:{RECOMMENDED_RISK_REWARD_RATIO}以上）を下回っています。"
-            )
+    score = 0
 
-    sr_levels = {"support": bias.key_level if bias.direction == BUY else bias.target_level,
-                 "resistance": bias.target_level if bias.direction == BUY else bias.key_level}
+    # トレンド（SMA20 vs SMA50）
+    if latest["sma20"] > latest["sma50"]:
+        score += 2
+        local_trend = "上昇"
+        reasons.append("SMA20がSMA50を上回っており上昇トレンドを示唆（+2）")
+    elif latest["sma20"] < latest["sma50"]:
+        score -= 2
+        local_trend = "下降"
+        reasons.append("SMA20がSMA50を下回っており下降トレンドを示唆（-2）")
+    else:
+        local_trend = "横ばい"
+        reasons.append("SMA20とSMA50がほぼ同水準で明確なトレンドなし（0）")
+
+    # ADX（トレンドの強さ）。方向は判定せず、既存のトレンド方向を補強/減信するのみ。
+    # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
+    adx = latest["adx14"]
+    if adx < ADX_WEAK_TREND:
+        reasons.append(f"ADX({adx:.1f})は{ADX_WEAK_TREND}未満でトレンドが弱い（0）")
+        cautions.append(
+            f"ADX({adx:.1f})が{ADX_WEAK_TREND}未満でトレンドが弱く、レンジ相場の可能性があるため"
+            "方向系シグナルの精度に注意してください。"
+        )
+    elif adx >= ADX_STRONG_TREND:
+        if local_trend == "上昇":
+            score += 1
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で上昇トレンドの強さを確認（+1）")
+        elif local_trend == "下降":
+            score -= 1
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-1）")
+        else:
+            reasons.append(
+                f"ADX({adx:.1f})は{ADX_STRONG_TREND}以上ですが明確なトレンド方向がないため評価見送り（0）"
+            )
+    else:
+        reasons.append(f"ADX({adx:.1f})は中間圏でトレンドの強弱を判定せず（0）")
+
+    # MACD
+    if latest["macd_diff"] > 0:
+        score += 1
+        reasons.append("MACDがシグナルを上回っており上向きの勢い（+1）")
+    elif latest["macd_diff"] < 0:
+        score -= 1
+        reasons.append("MACDがシグナルを下回っており下向きの勢い（-1）")
+
+    # RSI（中立帯: 45〜55）
+    rsi = latest["rsi14"]
+    if rsi >= RSI_NEUTRAL_HIGH:
+        score += 1
+        reasons.append(f"RSI({rsi:.1f})が55以上で買い優勢（+1）")
+    elif rsi <= RSI_NEUTRAL_LOW:
+        score -= 1
+        reasons.append(f"RSI({rsi:.1f})が45以下で売り優勢（-1）")
+    else:
+        reasons.append(f"RSI({rsi:.1f})は中立圏（0）")
+
+    if rsi >= RSI_OVERBOUGHT:
+        cautions.append(f"RSIが{RSI_OVERBOUGHT}以上で過熱感があり、短期的な反落に注意してください。")
+    elif rsi <= RSI_OVERSOLD:
+        cautions.append(f"RSIが{RSI_OVERSOLD}以下で売られすぎており、反発の可能性にも留意してください。")
+
+    # ボリンジャーバンド（終値がバンドの外に出ている＝行き過ぎとみなし、
+    # RSIと同様に平均回帰的な反発/反落期待としてスコア化する）
+    if current_price < latest["bb_low"]:
+        score += 1
+        reasons.append("終値がボリンジャーバンド下限を下回っており売られ過ぎで反発期待（+1）")
+    elif current_price > latest["bb_high"]:
+        score -= 1
+        reasons.append("終値がボリンジャーバンド上限を上回っており買われ過ぎで反落警戒（-1）")
+    else:
+        reasons.append("終値はボリンジャーバンド内で推移（0）")
+
+    # ローソク足パターン
+    pattern = detect_pattern(base_df, local_trend)
+    if pattern["reason"]:
+        score += pattern["score"]
+        reasons.append(pattern["reason"])
+    if pattern["caution"]:
+        cautions.append(pattern["caution"])
+
+    # グランビルの法則（SMA20と価格の位置関係・傾き）
+    granville = detect_granville_signal(base_df)
+    if granville["reason"]:
+        score += granville["score"]
+        reasons.append(granville["reason"])
+    if granville["caution"]:
+        cautions.append(granville["caution"])
+
+    # MTF
+    mtf_score = mtf["mtf_score"]
+    score += mtf_score
+    reasons.append(f"MTF判定: {mtf['summary']}（{mtf_score:+d}）")
+
+    # サポート/レジスタンス近接
+    sr = nearest_levels(levels, current_price)
+    support, resistance = sr["support"], sr["resistance"]
+
+    if support and (current_price - support["price"]) / current_price <= SR_PROXIMITY_PCT:
+        score += 1
+        reasons.append(
+            f"直近サポート({support['price']:.{decimals}f}、タッチ{support['touches']}回)付近で反発期待（+1）"
+        )
+    if resistance and (resistance["price"] - current_price) / current_price <= SR_PROXIMITY_PCT:
+        score -= 1
+        reasons.append(
+            f"直近レジスタンス({resistance['price']:.{decimals}f}、タッチ{resistance['touches']}回)付近で上値の重さ（-1）"
+        )
+
+    # 判定
+    if score >= BUY_THRESHOLD:
+        stance = BUY
+    elif score <= SELL_THRESHOLD:
+        stance = SELL
+    else:
+        stance = HOLD
+
+    # セーフティルール: 総合判定とMTFの方向が逆行していれば様子見に格下げ
+    if stance == BUY and mtf_score < 0:
+        stance = HOLD
+        cautions.append(
+            "総合スコアは買い方向でしたが、マルチタイムフレームの大勢が下降のため様子見に格下げしました。"
+        )
+    elif stance == SELL and mtf_score > 0:
+        stance = HOLD
+        cautions.append(
+            "総合スコアは売り方向でしたが、マルチタイムフレームの大勢が上昇のため様子見に格下げしました。"
+        )
+
+    trade_plan = build_trade_plan(stance, current_price, latest["atr14"], sr, decimals)
+    if trade_plan and trade_plan.risk_reward_ratio < MIN_RECOMMENDED_RR:
+        cautions.append(
+            f"リスクリワード比が{trade_plan.risk_reward_ratio:.2f}倍と低め"
+            f"（目安{MIN_RECOMMENDED_RR}倍以上）のため、エントリーは慎重に検討してください。"
+        )
 
     return StanceResult(
-        stance=bias.direction,
-        stage=stage,
-        bias=bias,
-        setup=setup,
-        trigger=trigger,
+        stance=stance,
+        score=score,
+        reasons=reasons,
         cautions=cautions,
-        sr_levels=sr_levels,
+        sr_levels=sr,
+        mtf=mtf,
         trade_plan=trade_plan,
     )
