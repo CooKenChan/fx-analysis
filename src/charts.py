@@ -39,13 +39,17 @@ def _detect_gaps(index: pd.DatetimeIndex) -> list:
     return gaps
 
 
-def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") -> go.Figure:
+def build_chart(
+    df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY", sr_levels: dict = None
+) -> go.Figure:
     """OHLC＋指標データからローソク足チャート（価格/RSI/MACDの3段）を構築する。
 
     Args:
         df: indicators.add_indicators()適用済みのDataFrame
         trade_plan: strategy.TradePlan（あれば指値/利確/損切りの水平線を追加）
         pair_label: チャートタイトルに表示する通貨ペア名（例: "USD/JPY"）
+        sr_levels: {"support": {...}, "resistance": {...}}（あれば判定に使った
+            サポート/レジスタンスの水平線を追加。strategy.StanceResult.sr_levels）
 
     Returns:
         plotly Figure
@@ -72,12 +76,12 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
         col=1,
     )
     fig.add_trace(
-        go.Scatter(x=df.index, y=df["sma20"], name="SMA20", line=dict(width=1)),
+        go.Scatter(x=df.index, y=df["ema20"], name="EMA20", line=dict(width=1)),
         row=1,
         col=1,
     )
     fig.add_trace(
-        go.Scatter(x=df.index, y=df["sma50"], name="SMA50", line=dict(width=1)),
+        go.Scatter(x=df.index, y=df["ema50"], name="EMA50", line=dict(width=1)),
         row=1,
         col=1,
     )
@@ -101,6 +105,28 @@ def build_chart(df: pd.DataFrame, trade_plan=None, pair_label: str = "USD/JPY") 
         row=1,
         col=1,
     )
+
+    if sr_levels:
+        support = sr_levels.get("support")
+        resistance = sr_levels.get("resistance")
+        if support:
+            fig.add_hline(
+                y=support["price"],
+                line_dash="dot",
+                line_color="royalblue",
+                annotation_text=f"サポート(タッチ{support['touches']}回)",
+                row=1,
+                col=1,
+            )
+        if resistance:
+            fig.add_hline(
+                y=resistance["price"],
+                line_dash="dot",
+                line_color="darkorange",
+                annotation_text=f"レジスタンス(タッチ{resistance['touches']}回)",
+                row=1,
+                col=1,
+            )
 
     if trade_plan is not None:
         fig.add_hline(

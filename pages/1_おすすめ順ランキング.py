@@ -1,6 +1,7 @@
 """通貨ペア おすすめ順ランキング画面。
 
-全10通貨ペアを日足基準で評価し、シグナルの強い順に並べて表示する。
+全10通貨ペアを3段階カスケード（①1時間足環境認識→②15分足セットアップ→
+③5分足トリガー）で評価し、取引提案の状態が進んでいる順に並べて表示する。
 スマートフォンの狭い画面でも崩れないよう、複数カラムのグリッドではなく
 1ペア=1枚の縦積みカードで表示する。
 
@@ -16,15 +17,16 @@ import streamlit as st
 
 JST = ZoneInfo("Asia/Tokyo")
 
-from src.analysis_service import STANCE_BADGE, compute_ranking
-from src.data_fetcher import PAIR_TICKERS
+from src.analysis_service import STAGE_BADGE, STAGE_LABEL, STANCE_BADGE, compute_ranking
+from src.data_fetcher import PAIR_TICKERS, price_decimals
 
 st.set_page_config(page_title="通貨ペア おすすめ順", page_icon="📈")
 
 st.title("📈 通貨ペア おすすめ順")
 st.caption(
-    "全10通貨ペアを日足基準でルールベース評価し、シグナルの強い順（スコアの絶対値が大きい順）に"
-    "並べています。様子見は自然と下位になります。このページを開いている間、5分ごとに自動で再評価します。"
+    "全10通貨ペアを3段階カスケードで評価し、取引提案の状態が進んでいる順"
+    "（🔥提案発動中 → ⏳セットアップ待ち → 👁バイアスのみ → ➖提案なし）に並べています。"
+    "このページを開いている間、5分ごとに自動で再評価します。"
 )
 
 if st.button("🔄 今すぐ再取得"):
@@ -45,14 +47,14 @@ def _render_ranking():
     st.caption(f"最終更新: {datetime.now(JST).strftime('%H:%M:%S')}")
 
     for rank, row in enumerate(ranking, start=1):
+        decimals = price_decimals(row["pair"])
         with st.container(border=True):
-            st.markdown(f"**{rank}. {STANCE_BADGE[row['stance']]} {row['pair']}**")
-            rr_text = f"RR 1:{row['rr']:.2f}" if row["rr"] >= 0 else "RR —"
-            st.markdown(f"日足: {row['stance']}（スコア {row['score']:+d}） ｜ {rr_text}")
-            st.caption(
-                f"{STANCE_BADGE[row['hourly_stance']]} 1時間足: {row['hourly_stance']}"
-                f"（スコア {row['hourly_score']:+d}）"
-            )
+            st.markdown(f"**{rank}. {STAGE_BADGE[row['stage']]} {row['pair']}**")
+            st.markdown(f"{STAGE_LABEL[row['stage']]}")
+            if row["stage"] > 0:
+                rr_text = f"RR 1:{row['rr']:.2f}" if row["rr"] >= 0 else "RR —"
+                entry_text = f"エントリー目安 {row['entry']:.{decimals}f}" if row["entry"] is not None else ""
+                st.caption(f"{STANCE_BADGE[row['stance']]} {row['stance']} ｜ {rr_text} ｜ {entry_text}")
             if st.button("このペアを見る", key=f"select_{row['pair']}", use_container_width=True):
                 st.session_state.selected_pair = row["pair"]
                 st.switch_page("app.py")

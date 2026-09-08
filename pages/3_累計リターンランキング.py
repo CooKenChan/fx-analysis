@@ -1,8 +1,8 @@
 """通貨ペア 累計リターンランキング画面。
 
-全10通貨ペアを日足でバックテストし、累計リターンの高い順に一覧表示する。
-バックテストは過去データに基づくため、おすすめ順ランキング画面のような
-5分ごとの自動更新は行わず、手動で再計算する方式とする。
+全10通貨ペアを3段階カスケード判定エンジンでバックテストし、累計リターンの
+高い順に一覧表示する。バックテストは過去データに基づくため、おすすめ順
+ランキング画面のような5分ごとの自動更新は行わず、手動で再計算する方式とする。
 """
 
 import streamlit as st
@@ -14,24 +14,31 @@ st.set_page_config(page_title="累計リターンランキング", page_icon="�
 
 st.title("🏆 累計リターンランキング")
 st.caption(
-    "全10通貨ペアを日足でバックテストし、累計リターンの高い順に並べています。"
+    "全10通貨ペアを3段階カスケード判定エンジンでバックテストし、累計リターンの高い順に並べています。"
     "既存のルールベース判定エンジンをそのまま過去データに当てはめたシミュレーション結果であり、"
     "将来の成果を保証するものではありません。"
+)
+st.warning(
+    "⚠️ yfinanceの制約により15分足・5分足データは**直近60日分**しか取得できません。"
+    "そのため、このランキングの検証件数は数十件規模に留まり、統計的な信頼性は限定的です。"
 )
 
 if "selected_pair" not in st.session_state:
     st.session_state.selected_pair = next(iter(PAIR_TICKERS))
 
-col1, col2, col3 = st.columns(3)
-warmup = col1.number_input("ウォームアップ日数", min_value=30, max_value=200, value=60, step=10)
-max_holding_days = col2.number_input("最大保有日数", min_value=1, max_value=60, value=20, step=1)
-entry_expiry_days = col3.number_input("指値の有効期限（日）", min_value=1, max_value=30, value=10, step=1)
+col1, col2 = st.columns(2)
+warmup_bars = col1.number_input(
+    "ウォームアップ本数（5分足）", min_value=20, max_value=500, value=100, step=10
+)
+max_holding_bars = col2.number_input(
+    "最大保有本数（5分足、576本=48時間）", min_value=12, max_value=2000, value=576, step=12
+)
 
 if st.button("🔄 今すぐ再計算"):
     st.cache_data.clear()
 
 with st.spinner("全通貨ペアをバックテスト中..."):
-    ranking = compute_return_ranking(warmup, max_holding_days, entry_expiry_days)
+    ranking = compute_return_ranking(warmup_bars, max_holding_bars)
 
 for rank, row in enumerate(ranking, start=1):
     with st.container(border=True):

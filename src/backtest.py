@@ -1,22 +1,26 @@
-"""ルールベース判定エンジンのウォークフォワード・バックテスト。
+"""3段階カスケード判定エンジンのウォークフォワード・バックテスト（5分足解像度）。
 
-src.strategy.decide_stance()/build_trade_plan()を一切変更せず、過去の日足データに
-日次で当てはめてシグナル発生から利確/損切りまでをシミュレーションする。
+src.strategy.decide_stance()を一切変更せず、1時間足・15分足・5分足の実データに
+5分足の粒度でウォークフォワード（過去のある時点までの情報だけを使い、時系列順に
+1本ずつ進めながら判定する方式）で当てはめ、③トリガーが成立した時点で
+エントリーしたと仮定して利確/損切りまでをシミュレーションする。
 
 前提・簡略化（pages/2_バックテスト.py の免責事項にも明記）:
-- MTFは1時間足の取得期間が短い（INTERVAL_PERIOD_MAP参照）ため全期間を検証できず、
-  日足トレンドを3時間足すべての代用値として近似する
-- 新規指値はシグナル発生後、実際に価格がその水準に到達した日に約定したものとして扱う
-  （entry_expiry_days以内に到達しなければ、その注文は失効し不成立として扱う）。
-  損切り・利確はシグナル発生時点の水準のまま固定する（実際のIFD-OCO注文と同様、
-  約定を待つ間に条件を再計算することはない）
-  - **実データ検証で判明した制約**: 以前は指値が実際に到達したかを検証せず、
-    シグナル発生日に無条件で約定したものとして扱っていた。実データで検証したところ
-    約定価格の73%がその日の実際の値幅の外にあり、成績を大きく水増ししていたことが
-    判明したため、指値到達を確認する方式に修正した
-- 同日にTP/SL両方に到達した場合は保守的に損切りが先に約定したとみなす
-- 保有期間の上限に達した場合はその日の終値で強制決済する
-- 同時に保有できるポジション・保留中の新規注文は1つ（保有中/保留中は新規シグナルを評価しない）
+- yfinanceの制約により15分足・5分足データは直近60日分しか取得できないため、
+  検証できる期間・トレード数は従来の日足バックテスト（過去5年）よりはるかに
+  少ない（数十件規模）。これは既知の制約として受け入れている
+- 1時間足・15分足の窓は「現在の5分足バーの時点で既に確定（クローズ）している
+  バーのみ」を使う（例: 10:35の5分足バーを評価する際、10:00〜11:00の1時間足バー
+  はまだ確定していないため使わず、9:00始まりの1時間足バーまでを使う）。
+  これを怠ると未確定の足の値動きを使ってしまう先読みバイアスが生じる
+- ③トリガーは反発ローソク足＋直近高安のブレイクという「今この瞬間に確定した」
+  条件のため、実際の裁量トレードのブレイクアウト成行/逆指値エントリーに相当する。
+  よってエントリーはトリガー確定時点（その5分足バーの終値）で即座に約定したものと
+  みなす（従来の日足バックテストのような「指値が別の日に到達するのを待つ」
+  pending状態は、この手法の性質上不要）
+- 同一バーでTP/SL両方に到達した場合は保守的に損切りが先に約定したとみなす
+- 保有期間の上限（バー数）に達した場合はそのバーの終値で強制決済する
+- 同時に保有できるポジションは1つ（保有中は新規シグナルを評価しない）
 - スプレッド・手数料・スリッページ・複利計算は考慮しない
 """
 
@@ -24,10 +28,21 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from src.analysis_service import SR_PARAMS
-from src.mtf_analysis import analyze_mtf, classify_trend
-from src.strategy import BUY, SELL, decide_stance
+from src.strategy import BUY, decide_stance
 from src.support_resistance import detect_levels
+
+# 1時間足のサポレジ検出パラメータ（analysis_service.SR_PARAMS["1時間足"]と同じ値）
+HOURLY_SR_PARAMS = {"window": 5, "tolerance_pct": 0.0007, "min_touches": 3}
+
+# 各段階の判定に使う窓の長さ（バー数）。長すぎると1ステップの計算コストが
+# 増えるため、指標の安定・サポレジ検出に必要な範囲に絞る。
+HOURLY_WINDOW_BARS = 500
+M15_WINDOW_BARS = 50
+M5_WINDOW_BARS = 50
+
+# 各時間足で指標が安定するまでに必要な最低本数
+MIN_HOURLY_BARS = 60
+MIN_M15_BARS = 5
 
 EXIT_TAKE_PROFIT = "利確"
 EXIT_STOP_LOSS = "損切り"
@@ -96,45 +111,60 @@ class BacktestResult:
         return curve
 
 
-def _approx_mtf(window_df: pd.DataFrame) -> dict:
-    """MTF判定を日足トレンドのみで近似する（1時間足の取得期間が短いため）。"""
-    trend = classify_trend(window_df)
-    return analyze_mtf({"日足": trend, "4時間足": trend, "1時間足": trend})
-
-
 def run_backtest(
-    daily_df: pd.DataFrame,
+    hourly_df: pd.DataFrame,
+    m15_df: pd.DataFrame,
+    m5_df: pd.DataFrame,
     decimals: int = 3,
-    warmup: int = 60,
-    max_holding_days: int = 20,
-    entry_expiry_days: int = 10,
+    warmup_bars: int = 100,
+    max_holding_bars: int = 576,
 ) -> BacktestResult:
-    """日足データに対しルールベース判定エンジンをウォークフォワードで検証する。
+    """5分足解像度で3段階カスケード判定をウォークフォワードで検証する。
 
     Args:
-        daily_df: indicators.add_indicators()適用済みの日足DataFrame
+        hourly_df: indicators.add_indicators()適用済みの1時間足DataFrame
+        m15_df: indicators.add_indicators()適用済みの15分足DataFrame
+        m5_df: indicators.add_indicators()適用済みの5分足DataFrame
         decimals: 通貨ペアに応じた価格表示桁数
-        warmup: この本数のデータが揃うまではシグナル評価をスキップする
-        max_holding_days: この日数を超えて未決済ならその日の終値で強制決済する
-        entry_expiry_days: 新規指値がこの日数以内に約定しなければ失効させる
+        warmup_bars: この本数(5分足)が経過するまでは評価をスキップする
+        max_holding_bars: この本数(5分足)を超えて未決済ならそのバーの終値で強制決済する
+            （デフォルト576本=48時間）
 
     Returns:
         BacktestResult
     """
     trades = []
     position = None
-    pending = None  # 約定待ちの新規指値注文（{"signal_index", "direction", "entry", "stop_loss", "take_profit"}）
-    sr_params = SR_PARAMS["日足"]
 
-    for i in range(warmup, len(daily_df)):
-        current_date = daily_df.index[i]
-        row = daily_df.iloc[i]
+    hourly_idx = hourly_df.index
+    m15_idx = m15_df.index
+    hp = 0  # hourly_df[:hp] が「現在のバー時点で確定済み」の1時間足バー
+    mp = 0  # m15_df[:mp] が「現在のバー時点で確定済み」の15分足バー
+
+    last_hour_key = None
+    levels = None
+    hourly_window = None
+
+    n = len(m5_df)
+    for i in range(warmup_bars, n):
+        ts = m5_df.index[i]
+        row = m5_df.iloc[i]
+
+        cutoff_hour = ts.floor("h")
+        cutoff_15 = ts.floor("15min")
+        while hp < len(hourly_idx) and hourly_idx[hp] < cutoff_hour:
+            hp += 1
+        while mp < len(m15_idx) and m15_idx[mp] < cutoff_15:
+            mp += 1
+
+        if hp < MIN_HOURLY_BARS or mp < MIN_M15_BARS:
+            continue
 
         if position is not None:
             is_buy = position["direction"] == BUY
             hit_sl = row["low"] <= position["stop_loss"] if is_buy else row["high"] >= position["stop_loss"]
             hit_tp = row["high"] >= position["take_profit"] if is_buy else row["low"] <= position["take_profit"]
-            holding_days = i - position["entry_index"]
+            holding_bars = i - position["entry_index"]
 
             exit_price = None
             exit_reason = None
@@ -142,7 +172,7 @@ def run_backtest(
                 exit_price, exit_reason = position["stop_loss"], EXIT_STOP_LOSS
             elif hit_tp:
                 exit_price, exit_reason = position["take_profit"], EXIT_TAKE_PROFIT
-            elif holding_days >= max_holding_days:
+            elif holding_bars >= max_holding_bars:
                 exit_price, exit_reason = row["close"], EXIT_TIME_LIMIT
 
             if exit_price is not None:
@@ -155,7 +185,7 @@ def run_backtest(
                         entry=position["entry"],
                         stop_loss=position["stop_loss"],
                         take_profit=position["take_profit"],
-                        exit_date=current_date,
+                        exit_date=ts,
                         exit_price=exit_price,
                         exit_reason=exit_reason,
                         pnl_pct=pnl_pct,
@@ -164,37 +194,26 @@ def run_backtest(
                 position = None
             continue
 
-        if pending is not None:
-            is_buy = pending["direction"] == BUY
-            touched = row["low"] <= pending["entry"] if is_buy else row["high"] >= pending["entry"]
-            waited_days = i - pending["signal_index"]
+        hour_key = hourly_idx[hp - 1]
+        if hour_key != last_hour_key or hourly_window is None:
+            hourly_window = hourly_df.iloc[max(0, hp - HOURLY_WINDOW_BARS):hp]
+            levels = detect_levels(hourly_window, **HOURLY_SR_PARAMS)
+            last_hour_key = hour_key
 
-            if touched:
-                position = {
-                    "entry_date": current_date,
-                    "entry_index": i,
-                    "direction": pending["direction"],
-                    "entry": pending["entry"],
-                    "stop_loss": pending["stop_loss"],
-                    "take_profit": pending["take_profit"],
-                }
-                pending = None
-            elif waited_days >= entry_expiry_days:
-                pending = None  # 指値が届かないまま失効（不成立）
-            continue
+        m15_window = m15_df.iloc[max(0, mp - M15_WINDOW_BARS):mp]
+        m5_window = m5_df.iloc[max(0, i - M5_WINDOW_BARS):i + 1]
 
-        window = daily_df.iloc[: i + 1]
-        mtf = _approx_mtf(window)
-        levels = detect_levels(window, **sr_params)
-        stance = decide_stance(window, mtf, levels, decimals=decimals)
+        stance = decide_stance(hourly_window, m15_window, m5_window, levels, decimals=decimals)
 
-        if stance.stance in (BUY, SELL) and stance.trade_plan:
-            pending = {
-                "signal_index": i,
+        if stance.stage == 3 and stance.trade_plan:
+            plan = stance.trade_plan
+            position = {
+                "entry_date": ts,
+                "entry_index": i,
                 "direction": stance.stance,
-                "entry": stance.trade_plan.entry,
-                "stop_loss": stance.trade_plan.stop_loss,
-                "take_profit": stance.trade_plan.take_profit,
+                "entry": plan.entry,
+                "stop_loss": plan.stop_loss,
+                "take_profit": plan.take_profit,
             }
 
     return BacktestResult(trades=trades)
