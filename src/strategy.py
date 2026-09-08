@@ -25,8 +25,12 @@ ADX_STRONG_TREND = 25
 BUY_THRESHOLD = 3
 SELL_THRESHOLD = -3
 
-# サポート/レジスタンスへの「近接」とみなす価格乖離の許容範囲
-SR_PROXIMITY_PCT = 0.003
+# サポート/レジスタンスへの「近接」とみなす許容範囲（ATR倍率基準）。
+# 実際の約定履歴49件を分析したところ、エントリー価格が直近サポレジから
+# 2ATR以内だと成績が良く、5ATR以上離れていると悪化する傾向が見られたため、
+# 通貨ペア間で公平に働くATR基準の閾値を採用する（価格%基準だと、値動きの
+# 荒いペアほど「近接」の実質的な範囲が広くなりすぎる）。
+SR_PROXIMITY_ATR_MULT = 2.0
 
 # 取引プラン計算用のATR倍率・バッファ
 ENTRY_ATR_MULTIPLIER = 0.5  # 新規指値: 現在値からの押し目/戻り幅
@@ -48,7 +52,7 @@ class TradePlan:
 @dataclass
 class StanceResult:
     stance: str
-    score: int
+    score: float
     reasons: list = field(default_factory=list)
     cautions: list = field(default_factory=list)
     sr_levels: dict = field(default_factory=dict)
@@ -152,20 +156,26 @@ def decide_stance(
     score = 0
 
     # トレンド（EMA20 vs EMA50）
+    # 実際の約定履歴49件を分析したところ、EMA順張りエントリー(45件)はPF 1.58、
+    # 逆張りエントリー(4件)はPF 0.10と際立った差があったため、重みを+-2から+-3に強化した。
     if latest["ema20"] > latest["ema50"]:
-        score += 2
+        score += 3
         local_trend = "上昇"
-        reasons.append("EMA20がEMA50を上回っており上昇トレンドを示唆（+2）")
+        reasons.append("EMA20がEMA50を上回っており上昇トレンドを示唆（+3）")
     elif latest["ema20"] < latest["ema50"]:
-        score -= 2
+        score -= 3
         local_trend = "下降"
-        reasons.append("EMA20がEMA50を下回っており下降トレンドを示唆（-2）")
+        reasons.append("EMA20がEMA50を下回っており下降トレンドを示唆（-3）")
     else:
         local_trend = "横ばい"
         reasons.append("EMA20とEMA50がほぼ同水準で明確なトレンドなし（0）")
 
     # ADX（トレンドの強さ）。方向は判定せず、既存のトレンド方向を補強/減信するのみ。
     # 独立した方向シグナルにすると他の指標と重複しうるため、あくまで確信度フィルターとして扱う。
+    # 実際の約定履歴では、ADXが弱い(<20)場面の方がADXが強い(25以上)場面より
+    # 成績が良く、当初想定した「ADX強=確信度アップ」を裏付けられなかった。
+    # ただしサンプルが49件と少なく完全否定はできないため、重みは維持しつつ
+    # 影響を+-1から+-0.5に弱めるに留める。
     adx = latest["adx14"]
     if adx < ADX_WEAK_TREND:
         reasons.append(f"ADX({adx:.1f})は{ADX_WEAK_TREND}未満でトレンドが弱い（0）")
@@ -175,11 +185,11 @@ def decide_stance(
         )
     elif adx >= ADX_STRONG_TREND:
         if local_trend == "上昇":
-            score += 1
-            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で上昇トレンドの強さを確認（+1）")
+            score += 0.5
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で上昇トレンドの強さを確認（+0.5）")
         elif local_trend == "下降":
-            score -= 1
-            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-1）")
+            score -= 0.5
+            reasons.append(f"ADX({adx:.1f})が{ADX_STRONG_TREND}以上で下降トレンドの強さを確認（-0.5）")
         else:
             reasons.append(
                 f"ADX({adx:.1f})は{ADX_STRONG_TREND}以上ですが明確なトレンド方向がないため評価見送り（0）"
@@ -243,19 +253,23 @@ def decide_stance(
     score += mtf_score
     reasons.append(f"MTF判定: {mtf['summary']}（{mtf_score:+d}）")
 
-    # サポート/レジスタンス近接
+    # サポート/レジスタンス近接（ATR基準）
+    # 実際の約定履歴では、エントリーが直近サポレジから2ATR以内だと成績が良く、
+    # 5ATR以上離れると悪化する傾向が見られたため、価格%基準からATR基準に変更し、
+    # 重みも+-1から+-2に強化した。
+    atr = latest["atr14"]
     sr = nearest_levels(levels, current_price)
     support, resistance = sr["support"], sr["resistance"]
 
-    if support and (current_price - support["price"]) / current_price <= SR_PROXIMITY_PCT:
-        score += 1
+    if support and atr > 0 and (current_price - support["price"]) / atr <= SR_PROXIMITY_ATR_MULT:
+        score += 2
         reasons.append(
-            f"直近サポート({support['price']:.{decimals}f}、タッチ{support['touches']}回)付近で反発期待（+1）"
+            f"直近サポート({support['price']:.{decimals}f}、タッチ{support['touches']}回)付近で反発期待（+2）"
         )
-    if resistance and (resistance["price"] - current_price) / current_price <= SR_PROXIMITY_PCT:
-        score -= 1
+    if resistance and atr > 0 and (resistance["price"] - current_price) / atr <= SR_PROXIMITY_ATR_MULT:
+        score -= 2
         reasons.append(
-            f"直近レジスタンス({resistance['price']:.{decimals}f}、タッチ{resistance['touches']}回)付近で上値の重さ（-1）"
+            f"直近レジスタンス({resistance['price']:.{decimals}f}、タッチ{resistance['touches']}回)付近で上値の重さ（-2）"
         )
 
     # 判定

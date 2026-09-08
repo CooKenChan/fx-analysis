@@ -79,7 +79,7 @@ def main():
 
     st.subheader("📊 売買方針")
     badge = STANCE_BADGE[stance.stance]
-    st.markdown(f"### {badge} {stance.stance}　（スコア: {stance.score:+d}）")
+    st.markdown(f"### {badge} {stance.stance}　（スコア: {stance.score:+.1f}）")
 
     st.markdown("**根拠**")
     for reason in stance.reasons:
