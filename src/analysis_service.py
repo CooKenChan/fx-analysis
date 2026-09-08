@@ -9,6 +9,7 @@ import streamlit as st
 
 from src.data_fetcher import PAIR_TICKERS, fetch_ohlc, price_decimals
 from src.indicators import add_indicators
+from src.mtf_analysis import resample_to_4h
 from src.strategy import decide_stance
 from src.support_resistance import detect_levels
 
@@ -21,9 +22,12 @@ STAGE_LABEL = {
 }
 STANCE_BADGE = {"買い": "🟢", "売り": "🔴", "様子見": "🟡"}
 
-# 1時間足のサポレジ検出パラメータ（データの粒度に応じて調整）
+# サポレジ検出パラメータ（データの粒度に応じて調整）。
+# 4時間足はdoc/判定ロジック仕様.mdが最優先とするサポレジ候補
+# （strategy.evaluate_hourly_bias()が4時間足を優先し1時間足にフォールバックする）。
 SR_PARAMS = {
     "日足": {"window": 5, "tolerance_pct": 0.0015, "min_touches": 2},
+    "4時間足": {"window": 5, "tolerance_pct": 0.0015, "min_touches": 2},
     "1時間足": {"window": 5, "tolerance_pct": 0.0007, "min_touches": 3},
 }
 
@@ -57,8 +61,10 @@ def load_cascade(pair: str):
     m15_df = load_intraday_data(pair, "15分足")
     m5_df = load_intraday_data(pair, "5分足")
 
-    levels = detect_levels(hourly_df, **SR_PARAMS["1時間足"])
-    stance = decide_stance(hourly_df, m15_df, m5_df, levels, decimals=price_decimals(pair))
+    four_h_df = add_indicators(resample_to_4h(hourly_df))
+    levels_4h = detect_levels(four_h_df, **SR_PARAMS["4時間足"])
+    levels_1h = detect_levels(hourly_df, **SR_PARAMS["1時間足"])
+    stance = decide_stance(hourly_df, m15_df, m5_df, levels_4h, levels_1h, decimals=price_decimals(pair))
 
     return hourly_df, m15_df, m5_df, stance
 

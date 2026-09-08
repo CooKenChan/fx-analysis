@@ -28,15 +28,21 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from src.mtf_analysis import resample_to_4h
 from src.strategy import BUY, decide_stance
 from src.support_resistance import detect_levels
 
-# 1時間足のサポレジ検出パラメータ（analysis_service.SR_PARAMS["1時間足"]と同じ値）
+# サポレジ検出パラメータ（analysis_service.SR_PARAMSと同じ値）。
+# 4時間足はdoc/判定ロジック仕様.mdが最優先とするサポレジ候補。
+FOUR_H_SR_PARAMS = {"window": 5, "tolerance_pct": 0.0015, "min_touches": 2}
 HOURLY_SR_PARAMS = {"window": 5, "tolerance_pct": 0.0007, "min_touches": 3}
 
 # 各段階の判定に使う窓の長さ（バー数）。長すぎると1ステップの計算コストが
 # 増えるため、指標の安定・サポレジ検出に必要な範囲に絞る。
 HOURLY_WINDOW_BARS = 500
+# 4時間足は「大きな構造」を捉えるためのレベルなので、1時間足SRより長い
+# 期間（1時間足換算で2000本=4時間足で約500本）を元にリサンプルする。
+FOUR_H_LOOKBACK_HOURLY_BARS = 2000
 M15_WINDOW_BARS = 50
 M5_WINDOW_BARS = 50
 
@@ -142,7 +148,8 @@ def run_backtest(
     mp = 0  # m15_df[:mp] が「現在のバー時点で確定済み」の15分足バー
 
     last_hour_key = None
-    levels = None
+    levels_1h = None
+    levels_4h = None
     hourly_window = None
 
     n = len(m5_df)
@@ -197,13 +204,15 @@ def run_backtest(
         hour_key = hourly_idx[hp - 1]
         if hour_key != last_hour_key or hourly_window is None:
             hourly_window = hourly_df.iloc[max(0, hp - HOURLY_WINDOW_BARS):hp]
-            levels = detect_levels(hourly_window, **HOURLY_SR_PARAMS)
+            levels_1h = detect_levels(hourly_window, **HOURLY_SR_PARAMS)
+            four_h_source = hourly_df.iloc[max(0, hp - FOUR_H_LOOKBACK_HOURLY_BARS):hp]
+            levels_4h = detect_levels(resample_to_4h(four_h_source), **FOUR_H_SR_PARAMS)
             last_hour_key = hour_key
 
         m15_window = m15_df.iloc[max(0, mp - M15_WINDOW_BARS):mp]
         m5_window = m5_df.iloc[max(0, i - M5_WINDOW_BARS):i + 1]
 
-        stance = decide_stance(hourly_window, m15_window, m5_window, levels, decimals=decimals)
+        stance = decide_stance(hourly_window, m15_window, m5_window, levels_4h, levels_1h, decimals=decimals)
 
         if stance.stage == 3 and stance.trade_plan:
             plan = stance.trade_plan
