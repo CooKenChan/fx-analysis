@@ -10,7 +10,10 @@
 
     ①環境認識（1時間足）: EMA20/EMA50の並びで方向性を判定し、価格が重要サポート/
       レジスタンスのどちら側にあるか、反対側の次のレベルまで十分な値幅
-      （ATRのMIN_ROOM_ATR_MULT倍以上）があるかを確認する。
+      （ATRのMIN_ROOM_ATR_MULT倍以上）があるかを確認する。サポート/レジスタンスは
+      doc記載の優先順位に従い4時間足のレベルを優先し、なければ1時間足の
+      レベルにフォールバックする（4時間足は1時間足データをresample_to_4h()で
+      合成するため、新たなデータ取得は不要）。
     ②セットアップ（15分足）: ①の方向に沿って、価格が重要ラインまで押し目/戻り
       （許容誤差PULLBACK_TOLERANCE_PCT）を作り、RSI(15分足)が反転方向に向き
       始めているかを確認する。
@@ -105,12 +108,19 @@ class StanceResult:
     trade_plan: TradePlan = None
 
 
-def evaluate_hourly_bias(hourly_df: pd.DataFrame, levels: list, decimals: int = 3) -> BiasResult:
+def evaluate_hourly_bias(
+    hourly_df: pd.DataFrame, levels_4h: list, levels_1h: list, decimals: int = 3
+) -> BiasResult:
     """1時間足のEMA20/50・サポレジ・値幅から環境認識を判定する。
+
+    サポート/レジスタンスは、doc/判定ロジック仕様.md が定める優先順位
+    （①4時間足の高安 → ②1時間足で複数回反応した価格帯）に従い、
+    4時間足のレベルを優先し、なければ1時間足のレベルにフォールバックする。
 
     Args:
         hourly_df: indicators.add_indicators()適用済みの1時間足DataFrame
-        levels: support_resistance.detect_levels()を1時間足に適用した結果
+        levels_4h: support_resistance.detect_levels()を4時間足に適用した結果
+        levels_1h: support_resistance.detect_levels()を1時間足に適用した結果
         decimals: 通貨ペアに応じた価格表示桁数
 
     Returns:
@@ -120,8 +130,12 @@ def evaluate_hourly_bias(hourly_df: pd.DataFrame, levels: list, decimals: int = 
     current_price = latest["close"]
     ema20, ema50 = latest["ema20"], latest["ema50"]
     atr = latest["atr14"]
-    sr = nearest_levels(levels, current_price)
-    support, resistance = sr["support"], sr["resistance"]
+    sr_4h = nearest_levels(levels_4h, current_price)
+    sr_1h = nearest_levels(levels_1h, current_price)
+    support = sr_4h["support"] or sr_1h["support"]
+    resistance = sr_4h["resistance"] or sr_1h["resistance"]
+    support_source = "4時間足" if sr_4h["support"] else "1時間足"
+    resistance_source = "4時間足" if sr_4h["resistance"] else "1時間足"
     reasons = []
 
     if current_price > ema20 > ema50:
@@ -147,6 +161,8 @@ def evaluate_hourly_bias(hourly_df: pd.DataFrame, levels: list, decimals: int = 
     target_level = resistance if direction == BUY else support
     key_label = "サポート" if direction == BUY else "レジスタンス"
     target_label = "レジスタンス" if direction == BUY else "サポート"
+    key_source = support_source if direction == BUY else resistance_source
+    target_source = resistance_source if direction == BUY else support_source
 
     if key_level is None:
         reasons.append(f"重要な{key_label}が見当たらないため環境認識は成立しません")
@@ -159,7 +175,7 @@ def evaluate_hourly_bias(hourly_df: pd.DataFrame, levels: list, decimals: int = 
         reasons.append(f"直近の{key_label}({key_level['price']:.{decimals}f})が価格の想定側にないため環境認識は成立しません")
         return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
 
-    reasons.append(f"価格は重要{key_label}({key_level['price']:.{decimals}f})の側に位置")
+    reasons.append(f"価格は{key_source}の重要{key_label}({key_level['price']:.{decimals}f})の側に位置")
 
     if target_level is None:
         reasons.append(f"次の{target_label}が見当たらず値幅を確認できないため環境認識は成立しません")
@@ -169,12 +185,12 @@ def evaluate_hourly_bias(hourly_df: pd.DataFrame, levels: list, decimals: int = 
     if atr <= 0 or room < MIN_ROOM_ATR_MULT * atr:
         room_atr = room / atr if atr > 0 else 0.0
         reasons.append(
-            f"次の{target_label}({target_level['price']:.{decimals}f})までの値幅がATRの{room_atr:.1f}倍"
-            f"（必要{MIN_ROOM_ATR_MULT}倍）しかないため環境認識は成立しません"
+            f"次の{target_label}（{target_source}、{target_level['price']:.{decimals}f}）までの値幅が"
+            f"ATRの{room_atr:.1f}倍（必要{MIN_ROOM_ATR_MULT}倍）しかないため環境認識は成立しません"
         )
         return BiasResult(direction=HOLD, reasons=reasons, current_price=current_price, atr=atr)
 
-    reasons.append(f"次の{target_label}までの値幅はATRの{room / atr:.1f}倍あり十分（環境認識成立）")
+    reasons.append(f"次の{target_label}（{target_source}）までの値幅はATRの{room / atr:.1f}倍あり十分（環境認識成立）")
 
     return BiasResult(
         direction=direction,
@@ -348,7 +364,8 @@ def decide_stance(
     hourly_df: pd.DataFrame,
     m15_df: pd.DataFrame,
     m5_df: pd.DataFrame,
-    levels: list,
+    levels_4h: list,
+    levels_1h: list,
     decimals: int = 3,
 ) -> StanceResult:
     """3段階カスケードを順に評価し、選択中通貨ペアの取引提案を組み立てる。
@@ -357,13 +374,14 @@ def decide_stance(
         hourly_df: indicators.add_indicators()適用済みの1時間足DataFrame
         m15_df: indicators.add_indicators()適用済みの15分足DataFrame
         m5_df: indicators.add_indicators()適用済みの5分足DataFrame
-        levels: support_resistance.detect_levels()を1時間足に適用した結果
+        levels_4h: support_resistance.detect_levels()を4時間足に適用した結果
+        levels_1h: support_resistance.detect_levels()を1時間足に適用した結果
         decimals: 通貨ペアに応じた価格表示桁数
 
     Returns:
         StanceResult
     """
-    bias = evaluate_hourly_bias(hourly_df, levels, decimals)
+    bias = evaluate_hourly_bias(hourly_df, levels_4h, levels_1h, decimals)
     setup = evaluate_15m_setup(m15_df, bias)
     trigger = evaluate_5m_trigger(m5_df, bias, setup)
 
